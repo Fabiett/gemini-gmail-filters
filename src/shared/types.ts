@@ -110,6 +110,38 @@ export interface ApplyRuleResult {
   retroactiveModifiedCount: number;
 }
 
+export type RefactorActionType =
+  | 'rename_label'
+  | 'merge_labels'
+  | 'update_filter'
+  | 'delete_filter';
+
+export interface ProposedRefactorAction {
+  id: string;
+  type: RefactorActionType;
+  title: string;
+  reasoning: string;
+  sourceLabelName?: string;
+  targetLabelName?: string;
+  filterId?: string;
+  newCriteria?: RuleCriteria;
+  newActions?: RuleActions;
+  selected?: boolean;
+  applied?: boolean;
+}
+
+export interface RefactorAnalysisResult {
+  existingLabelCount: number;
+  existingFilterCount: number;
+  summary: string;
+  actions: ProposedRefactorAction[];
+}
+
+export interface ApplyRefactorResult {
+  actionId: string;
+  detail: string;
+}
+
 export interface AuthStatus {
   signedIn: boolean;
   email?: string;
@@ -131,12 +163,25 @@ export type ExtensionMessage =
         query?: string;
         maxEmails?: number;
         customInstructions?: string;
+        skipLabeled?: boolean;
       };
     }
   | {
       type: 'REFINE_RULES';
       currentRules: ProposedLabelRule[];
       refinementPrompt: string;
+    }
+  | {
+      type: 'ANALYZE_REFACTOR';
+      customInstructions?: string;
+    }
+  | {
+      type: 'APPLY_REFACTOR_ACTION';
+      action: ProposedRefactorAction;
+    }
+  | {
+      type: 'APPLY_REFACTOR_BATCH';
+      actions: ProposedRefactorAction[];
     }
   | {
       type: 'APPLY_RULE';

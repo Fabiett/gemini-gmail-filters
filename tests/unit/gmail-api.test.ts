@@ -117,4 +117,26 @@ describe('GmailApiClient', () => {
     const client = new GmailApiClient('expired', fetchMock);
     await expect(client.getProfile()).rejects.toBeInstanceOf(GmailAuthError);
   });
+
+  it('renames a user label via applyRefactorAction', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ id: 'L_subito', name: 'Shopping/Subito', type: 'user' }));
+
+    const client = new GmailApiClient('tok', fetchMock);
+    const res = await client.applyRefactorAction(
+      {
+        id: 'ref-1',
+        type: 'rename_label',
+        title: 'Nest Subito under Shopping',
+        reasoning: 'Groups shopping labels together.',
+        sourceLabelName: 'Subito',
+        targetLabelName: 'Shopping/Subito',
+      },
+      [{ id: 'L_subito', name: 'Subito', type: 'user' }]
+    );
+
+    expect(res.detail).toContain('Renamed "Subito" → "Shopping/Subito"');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

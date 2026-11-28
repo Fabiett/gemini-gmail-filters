@@ -1,11 +1,13 @@
 import { buildGmailSearchQuery, sanitizeLabelName, toGmailFilterCriteria } from '../shared/rule-utils';
 import {
+  ApplyRefactorResult,
   ApplyRuleResult,
   EmailSummary,
   GmailFilter,
   GmailFilterAction,
   GmailLabel,
   ProposedLabelRule,
+  ProposedRefactorAction,
 } from '../shared/types';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -86,6 +88,26 @@ export class GmailApiClient {
         labelListVisibility: 'labelShow',
         messageListVisibility: 'show',
       }),
+    });
+  }
+
+  async renameLabel(labelId: string, newName: string): Promise<GmailLabel> {
+    const cleanName = sanitizeLabelName(newName);
+    return this.request<GmailLabel>(`/labels/${encodeURIComponent(labelId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name: cleanName }),
+    });
+  }
+
+  async deleteLabel(labelId: string): Promise<void> {
+    await this.request<void>(`/labels/${encodeURIComponent(labelId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async deleteFilter(filterId: string): Promise<void> {
+    await this.request<void>(`/settings/filters/${encodeURIComponent(filterId)}`, {
+      method: 'DELETE',
     });
   }
 
@@ -228,6 +250,142 @@ export class GmailApiClient {
       filterId: filter.id,
       retroactiveModifiedCount,
     };
+  }
+
+  async applyRefactorAction(
+    action: ProposedRefactorAction,
+    existingLabels?: GmailLabel[],
+    existingFilters?: GmailFilter[]
+  ): Promise<ApplyRefactorResult> {
+    const labels = existingLabels ?? (await this.listLabels());
+
+    switch (action.type) {
+      case 'rename_label': {
+        if (!action.sourceLabelName || !action.targetLabelName) {
+          throw new Error('Rename action requires source and target label names.');
+        }
+        const src = labels.find(
+          (l) => l.type === 'user' && l.name.toLowerCase() === action.sourceLabelName!.toLowerCase()
+        );
+        if (!src) {
+          throw new Error(`Label "${action.sourceLabelName}" was not found.`);
+        }
+        const renamed = await this.renameLabel(src.id, action.targetLabelName);
+        src.name = renamed.name;
+        return {
+          actionId: action.id,
+          detail: `Renamed "${action.sourceLabelName}" → "${renamed.name}"`,
+        };
+      }
+
+      case 'merge_labels': {
+        if (!action.sourceLabelName || !action.targetLabelName) {
+          throw new Error('Merge action requires source and target label names.');
+        }
+        const src = labels.find(
+          (l) => l.type === 'user' && l.name.toLowerCase() === action.sourceLabelName!.toLowerCase()
+        );
+        if (!src) {
+          throw new Error(`Source label "${action.sourceLabelName}" was not found.`);
+        }
+        const { label: target, created } = await this.ensureLabel(action.targetLabelName, labels);
+        if (created) labels.push(target);
+        if (src.id === target.id) {
+          return { actionId: action.id, detail: `Label "${target.name}" is already unified.` };
+        }
+
+        // Move messages from source label to target label (in pages of up to 500)
+        let movedCount = 0;
+        let pageToken: string | undefined;
+        do {
+          const params = new URLSearchParams({
+            maxResults: '500',
+            labelIds: src.id,
+          });
+          if (pageToken) params.set('pageToken', pageToken);
+          const listRes = await this.request<
+            { messages?: Array<{ id: string }>; nextPageToken?: string } | undefined
+          >(`/messages?${params.toString()}`);
+          const ids = (listRes?.messages ?? []).map((m) => m.id);
+          if (ids.length > 0) {
+            await this.request<void>('/messages/batchModify', {
+              method: 'POST',
+              body: JSON.stringify({
+                ids,
+                addLabelIds: [target.id],
+                removeLabelIds: [src.id],
+              }),
+            });
+            movedCount += ids.length;
+          }
+          pageToken = listRes?.nextPageToken;
+        } while (pageToken);
+
+        // Migrate any existing filters pointing to src.id -> target.id
+        const filters = existingFilters ?? (await this.listFilters());
+        let migratedFilters = 0;
+        for (const f of filters) {
+          const addIds = f.action.addLabelIds ?? [];
+          if (addIds.includes(src.id)) {
+            const newAddIds = Array.from(
+              new Set(addIds.map((id) => (id === src.id ? target.id : id)))
+            );
+            await this.request<GmailFilter>('/settings/filters', {
+              method: 'POST',
+              body: JSON.stringify({
+                criteria: f.criteria,
+                action: { ...f.action, addLabelIds: newAddIds },
+              }),
+            });
+            await this.deleteFilter(f.id);
+            migratedFilters++;
+          }
+        }
+
+        await this.deleteLabel(src.id);
+        return {
+          actionId: action.id,
+          detail: `Merged "${action.sourceLabelName}" → "${target.name}" (${movedCount} email(s), ${migratedFilters} filter(s))`,
+        };
+      }
+
+      case 'delete_filter': {
+        if (!action.filterId) {
+          throw new Error('Delete filter action requires a filterId.');
+        }
+        await this.deleteFilter(action.filterId);
+        return {
+          actionId: action.id,
+          detail: `Deleted filter ${action.filterId}`,
+        };
+      }
+
+      case 'update_filter': {
+        if (!action.filterId || !action.newCriteria || !action.newActions?.labelName) {
+          throw new Error('Update filter action requires filterId, criteria, and actions.');
+        }
+        const { label, created } = await this.ensureLabel(action.newActions.labelName, labels);
+        if (created) labels.push(label);
+        const pseudoRule: ProposedLabelRule = {
+          id: action.id,
+          title: action.title,
+          reasoning: action.reasoning,
+          confidence: 'high',
+          criteria: action.newCriteria,
+          actions: action.newActions,
+          matchedSubjects: [],
+        };
+        await this.createFilter(pseudoRule, label.id);
+        await this.deleteFilter(action.filterId);
+        return {
+          actionId: action.id,
+          detail: `Updated filter for "${label.name}"`,
+        };
+      }
+
+      default:
+        throw new Error(`Unsupported refactor action type: ${String(action.type)}`);
+    }
   }
 }
 

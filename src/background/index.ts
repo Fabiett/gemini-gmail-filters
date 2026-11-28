@@ -1,12 +1,18 @@
 import { loadSettings, saveSettings } from '../shared/storage';
 import {
   AnalysisResult,
+  ApplyRefactorResult,
   ApplyRuleResult,
   AuthStatus,
   ExtensionMessage,
   ExtensionResponse,
+  RefactorAnalysisResult,
 } from '../shared/types';
-import { generateLabelingRules, refineLabelingRules } from './gemini-api';
+import {
+  generateLabelingRules,
+  generateRefactorSuggestions,
+  refineLabelingRules,
+} from './gemini-api';
 import { GmailApiClient, GmailAuthError } from './gmail-api';
 import {
   getOAuthRedirectUri,
@@ -74,16 +80,29 @@ async function handleMessage(
 
       const gmail = new GmailApiClient(token.accessToken);
       const maxEmails = message.options?.maxEmails ?? settings.maxEmailsToAnalyze;
+      const skipLabeled = message.options?.skipLabeled !== false;
+      const rawQuery = (message.options?.query ?? '').trim();
+      const effectiveQuery =
+        skipLabeled && !/\bhas:nouserlabels\b/i.test(rawQuery)
+          ? `${rawQuery} has:nouserlabels`.trim()
+          : rawQuery;
 
       try {
-        onProgress?.('Reading labels, filters & emails...');
-        const [emails, existingLabels, existingFilters] = await Promise.all([
-          gmail.listRecentMessages(maxEmails, message.options?.query, (fetched, total) => {
-            onProgress?.(`Fetching emails (${fetched}/${total})...`);
+        onProgress?.('Reading labels, filters & unlabeled emails...');
+        const [fetchedEmails, existingLabels, existingFilters] = await Promise.all([
+          gmail.listRecentMessages(maxEmails, effectiveQuery, (fetched, total) => {
+            onProgress?.(`Fetching unlabeled emails (${fetched}/${total})...`);
           }),
           gmail.listLabels(),
           gmail.listFilters(),
         ]);
+
+        const userLabelIds = new Set(
+          existingLabels.filter((l) => l.type === 'user').map((l) => l.id)
+        );
+        const emails = skipLabeled
+          ? fetchedEmails.filter((e) => !e.labelIds.some((id) => userLabelIds.has(id)))
+          : fetchedEmails;
 
         onProgress?.(`Asking Gemini to analyze ${emails.length} emails...`);
         const geminiResult = await generateLabelingRules({
@@ -152,6 +171,89 @@ async function handleMessage(
           existingLabelCount: existingLabels.filter((l) => l.type === 'user').length,
           existingFilterCount: existingFilters.length,
         };
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    case 'ANALYZE_REFACTOR': {
+      const settings = await loadSettings();
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+      if (!settings.geminiApiKey) {
+        throw new Error('Please add your Gemini API key in Settings first.');
+      }
+
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        onProgress?.('Reading existing labels & filters...');
+        const [existingLabels, existingFilters] = await Promise.all([
+          gmail.listLabels(),
+          gmail.listFilters(),
+        ]);
+
+        onProgress?.('Asking Gemini for label refactoring ideas...');
+        const refactor = await generateRefactorSuggestions({
+          apiKey: settings.geminiApiKey,
+          model: settings.geminiModel,
+          existingLabels,
+          existingFilters,
+          customInstructions: message.customInstructions,
+        });
+
+        const result: RefactorAnalysisResult = {
+          existingLabelCount: existingLabels.filter((l) => l.type === 'user').length,
+          existingFilterCount: existingFilters.length,
+          summary: refactor.summary,
+          actions: refactor.actions,
+        };
+        return result;
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    case 'APPLY_REFACTOR_ACTION': {
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        return await gmail.applyRefactorAction(message.action);
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    case 'APPLY_REFACTOR_BATCH': {
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        const [existingLabels, existingFilters] = await Promise.all([
+          gmail.listLabels(),
+          gmail.listFilters(),
+        ]);
+        const results: ApplyRefactorResult[] = [];
+        for (const action of message.actions) {
+          const res = await gmail.applyRefactorAction(action, existingLabels, existingFilters);
+          results.push(res);
+        }
+        return results;
       } catch (err) {
         if (err instanceof GmailAuthError) {
           await signOutFromGoogle();

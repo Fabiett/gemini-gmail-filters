@@ -195,6 +195,51 @@ export const PANEL_STYLES = `
   color: var(--ggf-tonal-text);
 }
 
+/* Tabs */
+.ggf-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--ggf-border);
+  background: var(--ggf-bg);
+  flex-shrink: 0;
+  padding: 0 12px;
+  gap: 4px;
+}
+
+.ggf-tab {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--ggf-text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 10px 8px;
+  cursor: pointer;
+  position: relative;
+  transition: color 0.14s ease, background 0.14s ease;
+  border-radius: 8px 8px 0 0;
+}
+
+.ggf-tab:hover {
+  background: var(--ggf-surface-hover);
+  color: var(--ggf-text);
+}
+
+.ggf-tab[aria-selected="true"] {
+  color: var(--ggf-primary);
+}
+
+.ggf-tab[aria-selected="true"]::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  height: 3px;
+  background: var(--ggf-primary);
+  border-radius: 3px 3px 0 0;
+}
+
 /* Body */
 .ggf-toast-wrap {
   padding: 10px 16px 0;
