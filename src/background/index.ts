@@ -172,7 +172,7 @@ async function handleMessage(
 
 interface RuntimePortLike {
   name: string;
-  onMessage: { addListener: (fn: (msg: { message: ExtensionMessage }) => void) => void };
+  onMessage: { addListener: (fn: (msg: { type?: string; message?: ExtensionMessage }) => void) => void };
   onDisconnect: { addListener: (fn: () => void) => void };
   postMessage: (msg: unknown) => void;
 }
@@ -203,16 +203,10 @@ function attachPortListener(onConnect?: { addListener: (fn: (port: RuntimePortLi
       disconnected = true;
     });
 
-    port.onMessage.addListener((payload) => {
-      const keepAlive = setInterval(() => {
-        if (!disconnected) {
-          try {
-            port.postMessage({ type: 'PING' });
-          } catch {
-            // Port closed
-          }
-        }
-      }, 15_000);
+    port.onMessage.addListener((payload: { type?: string; message?: ExtensionMessage }) => {
+      if (payload?.type === 'KEEPALIVE' || !payload?.message) {
+        return;
+      }
 
       handleMessage(payload.message, (text) => {
         if (!disconnected) {
@@ -236,9 +230,6 @@ function attachPortListener(onConnect?: { addListener: (fn: (port: RuntimePortLi
               error: err instanceof Error ? err.message : String(err),
             });
           }
-        })
-        .finally(() => {
-          clearInterval(keepAlive);
         });
     });
   });

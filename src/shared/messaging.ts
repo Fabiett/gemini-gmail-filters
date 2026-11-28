@@ -63,6 +63,21 @@ export async function sendLongExtensionMessage<T = unknown>(
     const port = runtime.connect!({ name: 'ggf-long-task' });
     let settled = false;
 
+    // Incoming messages from content -> background reset Firefox MV3's 30s event-page idle timer
+    const keepAlive = setInterval(() => {
+      if (!settled) {
+        try {
+          port.postMessage({ type: 'KEEPALIVE' });
+        } catch {
+          // Port closed
+        }
+      }
+    }, 10_000);
+
+    const stopKeepAlive = () => {
+      clearInterval(keepAlive);
+    };
+
     port.onMessage.addListener((ev: PortEvent) => {
       if (ev.type === 'PROGRESS') {
         options.onProgress?.(ev.text);
@@ -70,6 +85,7 @@ export async function sendLongExtensionMessage<T = unknown>(
       }
       if (ev.type === 'RESULT') {
         settled = true;
+        stopKeepAlive();
         port.disconnect();
         if (ev.ok) {
           resolve(ev.data as T);
@@ -82,6 +98,7 @@ export async function sendLongExtensionMessage<T = unknown>(
     port.onDisconnect.addListener(() => {
       if (!settled) {
         settled = true;
+        stopKeepAlive();
         reject(new Error('Background task disconnected unexpectedly. Please try again.'));
       }
     });
