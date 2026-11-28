@@ -70,6 +70,7 @@ export class GmailFilterPanel {
 
   private searchScope = 'in:inbox';
   private refinementPrompt = '';
+  private showControlsExpanded = false;
   private applyRetroactively = true;
   private loading = false;
   private refining = false;
@@ -229,6 +230,7 @@ export class GmailFilterPanel {
       for (const r of this.analysis.rules) {
         r.selected = true;
       }
+      this.showControlsExpanded = false;
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
     } finally {
@@ -523,72 +525,128 @@ export class GmailFilterPanel {
       return frag;
     }
 
-    // Controls card
-    const controls = this.doc.createElement('div');
-    controls.className = 'ggf-card';
+    // Controls card (compact single-row bar once rules are loaded, expandable on click)
+    const hasResults = Boolean(this.analysis && this.analysis.rules.length > 0 && !this.loading);
+    if (hasResults && !this.showControlsExpanded) {
+      const compactBar = this.doc.createElement('div');
+      compactBar.className = 'ggf-card';
+      compactBar.style.padding = '8px 12px';
 
-    const scopeField = this.doc.createElement('div');
-    scopeField.className = 'ggf-field';
-    const scopeLabel = this.doc.createElement('label');
-    scopeLabel.textContent = 'Email scope (Gmail search query)';
-    scopeLabel.setAttribute('for', 'ggf-scope-input');
-    const scopeInput = this.doc.createElement('input');
-    scopeInput.id = 'ggf-scope-input';
-    scopeInput.type = 'text';
-    scopeInput.className = 'ggf-input';
-    scopeInput.value = this.searchScope;
-    scopeInput.placeholder = 'e.g. in:inbox newer_than:30d';
-    scopeInput.addEventListener('input', () => {
-      this.searchScope = scopeInput.value;
-    });
-    scopeField.append(scopeLabel, scopeInput);
+      const topRow = this.doc.createElement('div');
+      topRow.className = 'ggf-row-between';
 
-    const instrField = this.doc.createElement('div');
-    instrField.className = 'ggf-field';
-    const instrLabel = this.doc.createElement('label');
-    instrLabel.textContent = 'Organization instructions (optional)';
-    instrLabel.setAttribute('for', 'ggf-instr-input');
-    const instrInput = this.doc.createElement('textarea');
-    instrInput.id = 'ggf-instr-input';
-    instrInput.className = 'ggf-textarea';
-    instrInput.value = this.settings.customInstructions;
-    instrInput.placeholder = 'e.g. Group invoices under Finance/Receipts and archive newsletters';
-    instrInput.addEventListener('input', () => {
-      this.settings.customInstructions = instrInput.value;
-    });
-    instrField.append(instrLabel, instrInput);
+      const scopeInfo = this.doc.createElement('span');
+      scopeInfo.className = 'ggf-help-text';
+      scopeInfo.textContent = `${this.searchScope || 'all mail'} · ${this.settings.maxEmailsToAnalyze} emails`;
 
-    const retroLabel = this.doc.createElement('label');
-    retroLabel.className = 'ggf-checkbox-label';
-    const retroCheck = this.doc.createElement('input');
-    retroCheck.type = 'checkbox';
-    retroCheck.checked = this.applyRetroactively;
-    retroCheck.addEventListener('change', () => {
-      this.applyRetroactively = retroCheck.checked;
-    });
-    const retroSpan = this.doc.createElement('span');
-    retroSpan.textContent = 'Also apply rules to existing matching emails';
-    retroLabel.append(retroCheck, retroSpan);
+      const rightBtns = this.doc.createElement('div');
+      rightBtns.className = 'ggf-row';
 
-    const analyzeBtn = this.doc.createElement('button');
-    analyzeBtn.type = 'button';
-    analyzeBtn.className = 'ggf-btn ggf-btn-primary';
-    analyzeBtn.dataset.testid = 'analyze-btn';
-    analyzeBtn.disabled = this.loading;
-    if (this.loading) {
-      const sparkle = createSparkleLogo();
-      sparkle.setAttribute('class', 'ggf-sparkle-loading');
-      const path = sparkle.querySelector('path');
-      if (path) path.setAttribute('fill', 'currentColor');
-      analyzeBtn.appendChild(sparkle);
-      analyzeBtn.appendChild(this.doc.createTextNode(this.loadingMessage || 'Analyzing...'));
+      const toggleControlsBtn = this.doc.createElement('button');
+      toggleControlsBtn.type = 'button';
+      toggleControlsBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+      toggleControlsBtn.textContent = 'Scope';
+      toggleControlsBtn.addEventListener('click', () => {
+        this.showControlsExpanded = true;
+        this.render();
+      });
+
+      const reanalyzeBtn = this.doc.createElement('button');
+      reanalyzeBtn.type = 'button';
+      reanalyzeBtn.className = 'ggf-btn ggf-btn-outlined ggf-btn-sm';
+      reanalyzeBtn.dataset.testid = 'analyze-btn';
+      reanalyzeBtn.disabled = this.loading || this.refining;
+      reanalyzeBtn.textContent = 'Re-analyze';
+      reanalyzeBtn.addEventListener('click', () => void this.handleAnalyze());
+
+      rightBtns.append(toggleControlsBtn, reanalyzeBtn);
+      topRow.append(scopeInfo, rightBtns);
+      compactBar.appendChild(topRow);
+      frag.appendChild(compactBar);
     } else {
-      analyzeBtn.textContent = `Analyze up to ${this.settings.maxEmailsToAnalyze} emails`;
-    }
-    analyzeBtn.addEventListener('click', () => void this.handleAnalyze());
+      const controls = this.doc.createElement('div');
+      controls.className = 'ggf-card';
 
-    controls.append(scopeField, instrField, retroLabel, analyzeBtn);
-    frag.appendChild(controls);
+      const scopeField = this.doc.createElement('div');
+      scopeField.className = 'ggf-field';
+      const scopeLabel = this.doc.createElement('label');
+      scopeLabel.textContent = 'Email scope (Gmail search query)';
+      scopeLabel.setAttribute('for', 'ggf-scope-input');
+      const scopeInput = this.doc.createElement('input');
+      scopeInput.id = 'ggf-scope-input';
+      scopeInput.type = 'text';
+      scopeInput.className = 'ggf-input';
+      scopeInput.value = this.searchScope;
+      scopeInput.placeholder = 'e.g. in:inbox newer_than:30d';
+      scopeInput.addEventListener('input', () => {
+        this.searchScope = scopeInput.value;
+      });
+      scopeField.append(scopeLabel, scopeInput);
+
+      const instrField = this.doc.createElement('div');
+      instrField.className = 'ggf-field';
+      const instrLabel = this.doc.createElement('label');
+      instrLabel.textContent = 'Organization instructions (optional)';
+      instrLabel.setAttribute('for', 'ggf-instr-input');
+      const instrInput = this.doc.createElement('textarea');
+      instrInput.id = 'ggf-instr-input';
+      instrInput.className = 'ggf-textarea';
+      instrInput.value = this.settings.customInstructions;
+      instrInput.placeholder = 'e.g. Group invoices under Finance/Receipts and archive newsletters';
+      instrInput.addEventListener('input', () => {
+        this.settings.customInstructions = instrInput.value;
+      });
+      instrField.append(instrLabel, instrInput);
+
+      const retroLabel = this.doc.createElement('label');
+      retroLabel.className = 'ggf-checkbox-label';
+      const retroCheck = this.doc.createElement('input');
+      retroCheck.type = 'checkbox';
+      retroCheck.checked = this.applyRetroactively;
+      retroCheck.addEventListener('change', () => {
+        this.applyRetroactively = retroCheck.checked;
+      });
+      const retroSpan = this.doc.createElement('span');
+      retroSpan.textContent = 'Also apply rules to existing matching emails';
+      retroLabel.append(retroCheck, retroSpan);
+
+      const actionRow = this.doc.createElement('div');
+      actionRow.className = 'ggf-row-between';
+
+      const analyzeBtn = this.doc.createElement('button');
+      analyzeBtn.type = 'button';
+      analyzeBtn.className = 'ggf-btn ggf-btn-primary';
+      analyzeBtn.style.flex = '1';
+      analyzeBtn.dataset.testid = 'analyze-btn';
+      analyzeBtn.disabled = this.loading || this.refining;
+      if (this.loading) {
+        const sparkle = createSparkleLogo();
+        sparkle.setAttribute('class', 'ggf-sparkle-loading');
+        const path = sparkle.querySelector('path');
+        if (path) path.setAttribute('fill', 'currentColor');
+        analyzeBtn.appendChild(sparkle);
+        analyzeBtn.appendChild(this.doc.createTextNode(this.loadingMessage || 'Analyzing...'));
+      } else {
+        analyzeBtn.textContent = `Analyze up to ${this.settings.maxEmailsToAnalyze} emails`;
+      }
+      analyzeBtn.addEventListener('click', () => void this.handleAnalyze());
+      actionRow.appendChild(analyzeBtn);
+
+      if (hasResults) {
+        const collapseBtn = this.doc.createElement('button');
+        collapseBtn.type = 'button';
+        collapseBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+        collapseBtn.textContent = 'Hide';
+        collapseBtn.addEventListener('click', () => {
+          this.showControlsExpanded = false;
+          this.render();
+        });
+        actionRow.appendChild(collapseBtn);
+      }
+
+      controls.append(scopeField, instrField, retroLabel, actionRow);
+      frag.appendChild(controls);
+    }
 
     if (this.loading && !this.analysis) {
       for (let i = 0; i < 3; i++) {
