@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildGeminiPrompt, generateLabelingRules } from '../../src/background/gemini-api';
+import { buildGeminiPrompt, generateLabelingRules, refineLabelingRules } from '../../src/background/gemini-api';
 import { EmailSummary, GmailLabel } from '../../src/shared/types';
 
 const sampleEmails: EmailSummary[] = [
@@ -137,11 +137,83 @@ describe('gemini-api', () => {
     await expect(
       generateLabelingRules({
         apiKey: '',
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.8-flash',
         emails: sampleEmails,
         existingLabels: [],
         existingFilters: [],
       })
     ).rejects.toThrow(/Gemini API key/i);
+  });
+
+  it('refines proposed rules using user feedback prompt', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      summary: 'Moved GitHub alerts under Work/GitHub and kept them in inbox.',
+                      rules: [
+                        {
+                          title: 'GitHub Alerts',
+                          reasoning: 'Adjusted per user feedback.',
+                          confidence: 'high',
+                          criteria: { from: 'notifications@github.com' },
+                          actions: {
+                            labelName: 'Work/GitHub',
+                            archive: false,
+                            markRead: false,
+                            star: false,
+                            neverSpam: true,
+                          },
+                          matchedSubjects: ['[org/repo] Fix memory leak (#120)'],
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const refined = await refineLabelingRules(
+      {
+        apiKey: 'test-key',
+        model: 'gemini-3.8-flash',
+        currentRules: [
+          {
+            id: 'r1',
+            title: 'GitHub Alerts',
+            reasoning: 'Original',
+            confidence: 'high',
+            criteria: { from: 'notifications@github.com' },
+            actions: {
+              labelName: 'Dev/GitHub',
+              archive: true,
+              markRead: false,
+              star: false,
+              neverSpam: true,
+            },
+            matchedSubjects: ['[org/repo] Fix memory leak (#120)'],
+          },
+        ],
+        refinementPrompt: 'Move GitHub under Work/GitHub and do not archive',
+        existingLabels,
+        existingFilters: [],
+      },
+      fetchMock
+    );
+
+    expect(refined.rules).toHaveLength(1);
+    expect(refined.rules[0].actions.labelName).toBe('Work/GitHub');
+    expect(refined.rules[0].actions.archive).toBe(false);
+    expect(refined.rules[0].selected).toBe(true);
   });
 });

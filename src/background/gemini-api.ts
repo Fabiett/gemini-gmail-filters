@@ -166,29 +166,92 @@ export function buildGeminiPrompt(input: Omit<GeminiRuleGenerationInput, 'apiKey
   return sections.join('\n');
 }
 
-export async function generateLabelingRules(
-  input: GeminiRuleGenerationInput,
-  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
-): Promise<GeminiRuleGenerationOutput> {
-  if (!input.apiKey.trim()) {
-    throw new Error('Please configure your Gemini API key in Settings first.');
-  }
-  if (input.emails.length === 0) {
-    return {
-      summary: 'No emails matched the search scope to analyze.',
-      rules: [],
-    };
+export interface GeminiRuleRefinementInput {
+  apiKey: string;
+  model: string;
+  currentRules: ProposedLabelRule[];
+  refinementPrompt: string;
+  existingLabels: GmailLabel[];
+  existingFilters: GmailFilter[];
+}
+
+export function buildRefinementPrompt(
+  input: Omit<GeminiRuleRefinementInput, 'apiKey' | 'model'>
+): string {
+  const labelIdToName = new Map<string, string>();
+  for (const label of input.existingLabels) {
+    labelIdToName.set(label.id, label.name);
   }
 
-  const model = input.model.trim() || 'gemini-3.8-flash';
-  const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey.trim())}`;
-  const prompt = buildGeminiPrompt(input);
+  const userLabels = input.existingLabels
+    .filter((l) => l.type === 'user')
+    .map((l) => l.name)
+    .sort((a, b) => a.localeCompare(b));
+
+  const filterDigest = input.existingFilters.map((f) => {
+    const addIds = f.action.addLabelIds ?? [];
+    const removeIds = f.action.removeLabelIds ?? [];
+    return {
+      criteria: f.criteria,
+      addLabels: addIds
+        .filter((id) => id !== 'STARRED')
+        .map((id) => labelIdToName.get(id) ?? id),
+      archive: removeIds.includes('INBOX'),
+      markRead: removeIds.includes('UNREAD'),
+      star: addIds.includes('STARRED'),
+      neverSpam: removeIds.includes('SPAM'),
+    };
+  });
+
+  const editableRules = input.currentRules.map((r) => ({
+    title: r.title,
+    reasoning: r.reasoning,
+    confidence: r.confidence,
+    criteria: r.criteria,
+    actions: r.actions,
+    matchedSubjects: r.matchedSubjects,
+  }));
+
+  return [
+    'You are an expert Gmail organization assistant.',
+    'The user reviewed your previously proposed Gmail labeling rules and wants to refine them.',
+    '',
+    'Instructions:',
+    '- Apply the user\'s refinement request faithfully: modify criteria, rename/nest labels, toggle archive/markRead/star/neverSpam, merge, split, add, or remove rules as requested.',
+    '- Keep rules that the user did not ask to change intact.',
+    '- Continue respecting Existing User Labels and Existing Filter Rules (reuse existing labels when appropriate and do not duplicate existing filters).',
+    '- Return the complete updated list of proposed rules.',
+    '',
+    `User Refinement Request:\n${input.refinementPrompt.trim()}`,
+    '',
+    `Current Proposed Rules (${editableRules.length}):`,
+    JSON.stringify(editableRules),
+    '',
+    `Existing User Labels (${userLabels.length}):`,
+    userLabels.length > 0 ? userLabels.join(', ') : '(none)',
+    '',
+    `Existing Filter Rules (${filterDigest.length}):`,
+    filterDigest.length > 0 ? JSON.stringify(filterDigest) : '(none)',
+  ].join('\n');
+}
+
+async function callGeminiForRules(
+  params: {
+    apiKey: string;
+    model: string;
+    prompt: string;
+    existingLabels: GmailLabel[];
+  },
+  fetchFn: typeof fetch
+): Promise<GeminiRuleGenerationOutput> {
+  const model = params.model.trim() || 'gemini-3.8-flash';
+  const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(params.apiKey.trim())}`;
 
   const response = await fetchFn(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      contents: [{ role: 'user', parts: [{ text: params.prompt }] }],
       generationConfig: {
         temperature: 0.2,
         responseMimeType: 'application/json',
@@ -229,7 +292,7 @@ export async function generateLabelingRules(
   }
 
   const existingLabelNameSet = new Set(
-    input.existingLabels
+    params.existingLabels
       .filter((l) => l.type === 'user')
       .map((l) => sanitizeLabelName(l.name).toLowerCase())
   );
@@ -264,6 +327,7 @@ export async function generateLabelingRules(
           ? r.matchedSubjects.filter((s): s is string => typeof s === 'string').slice(0, 4)
           : [],
         reusesExistingLabel: existingLabelNameSet.has(labelName.toLowerCase()),
+        selected: true,
       };
     })
     .filter(isValidRule);
@@ -272,4 +336,51 @@ export async function generateLabelingRules(
     summary: (parsed.summary || `Generated ${rules.length} labeling rule(s).`).trim(),
     rules,
   };
+}
+
+export async function generateLabelingRules(
+  input: GeminiRuleGenerationInput,
+  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
+): Promise<GeminiRuleGenerationOutput> {
+  if (!input.apiKey.trim()) {
+    throw new Error('Please configure your Gemini API key in Settings first.');
+  }
+  if (input.emails.length === 0) {
+    return {
+      summary: 'No emails matched the search scope to analyze.',
+      rules: [],
+    };
+  }
+
+  return callGeminiForRules(
+    {
+      apiKey: input.apiKey,
+      model: input.model,
+      prompt: buildGeminiPrompt(input),
+      existingLabels: input.existingLabels,
+    },
+    fetchFn
+  );
+}
+
+export async function refineLabelingRules(
+  input: GeminiRuleRefinementInput,
+  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
+): Promise<GeminiRuleGenerationOutput> {
+  if (!input.apiKey.trim()) {
+    throw new Error('Please configure your Gemini API key in Settings first.');
+  }
+  if (!input.refinementPrompt.trim()) {
+    throw new Error('Please enter instructions for how you want to modify the proposed rules.');
+  }
+
+  return callGeminiForRules(
+    {
+      apiKey: input.apiKey,
+      model: input.model,
+      prompt: buildRefinementPrompt(input),
+      existingLabels: input.existingLabels,
+    },
+    fetchFn
+  );
 }

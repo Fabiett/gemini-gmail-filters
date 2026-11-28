@@ -86,6 +86,7 @@ export interface ProposedLabelRule {
   actions: RuleActions;
   matchedSubjects: string[];
   reusesExistingLabel?: boolean;
+  selected?: boolean;
   applied?: boolean;
   appliedFilterId?: string;
   retroactiveCount?: number;
@@ -131,6 +132,11 @@ export type ExtensionMessage =
         maxEmails?: number;
         customInstructions?: string;
       };
+    }
+  | {
+      type: 'REFINE_RULES';
+      currentRules: ProposedLabelRule[];
+      refinementPrompt: string;
     }
   | {
       type: 'APPLY_RULE';

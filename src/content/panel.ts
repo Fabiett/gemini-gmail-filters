@@ -69,8 +69,10 @@ export class GmailFilterPanel {
   };
 
   private searchScope = 'in:inbox';
+  private refinementPrompt = '';
   private applyRetroactively = true;
   private loading = false;
+  private refining = false;
   private loadingMessage = '';
   private applyingRuleId: string | null = null;
   private errorBanner: string | null = null;
@@ -224,10 +226,67 @@ export class GmailFilterPanel {
           },
         }
       );
+      for (const r of this.analysis.rules) {
+        r.selected = true;
+      }
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
     } finally {
       this.loading = false;
+      this.loadingMessage = '';
+      this.render();
+    }
+  }
+
+  private async handleRefineRules(): Promise<void> {
+    if (!this.analysis) return;
+    const prompt = this.refinementPrompt.trim();
+    if (!prompt) return;
+
+    const appliedRules = this.analysis.rules.filter((r) => r.applied);
+    const editableRules = this.analysis.rules.filter((r) => !r.applied);
+    if (editableRules.length === 0) return;
+
+    this.refining = true;
+    this.loadingMessage = 'Refining proposed rules with Gemini...';
+    this.errorBanner = null;
+    this.successBanner = null;
+    this.render();
+
+    try {
+      const refined = await sendLongExtensionMessage<{
+        summary: string;
+        rules: ProposedLabelRule[];
+        existingLabelNames?: string[];
+        existingLabelCount?: number;
+        existingFilterCount?: number;
+      }>(
+        {
+          type: 'REFINE_RULES',
+          currentRules: editableRules,
+          refinementPrompt: prompt,
+        },
+        { runtime: this.runtime }
+      );
+
+      for (const r of refined.rules) {
+        r.selected = true;
+      }
+
+      this.analysis = {
+        ...this.analysis,
+        summary: refined.summary,
+        rules: [...appliedRules, ...refined.rules],
+        existingLabelNames: refined.existingLabelNames ?? this.analysis.existingLabelNames,
+        existingLabelCount: refined.existingLabelCount ?? this.analysis.existingLabelCount,
+        existingFilterCount: refined.existingFilterCount ?? this.analysis.existingFilterCount,
+      };
+      this.refinementPrompt = '';
+      this.successBanner = `Updated proposals (${refined.rules.length} rule(s)).`;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.refining = false;
       this.loadingMessage = '';
       this.render();
     }
@@ -261,13 +320,15 @@ export class GmailFilterPanel {
     }
   }
 
-  private async handleApplyAll(): Promise<void> {
+  private async handleApplySelected(): Promise<void> {
     if (!this.analysis) return;
-    const pending = this.analysis.rules.filter((r) => !r.applied);
-    if (pending.length === 0) return;
+    const pendingSelected = this.analysis.rules.filter(
+      (r) => !r.applied && r.selected !== false
+    );
+    if (pendingSelected.length === 0) return;
 
     this.loading = true;
-    this.loadingMessage = `Applying ${pending.length} rule(s) to Gmail...`;
+    this.loadingMessage = `Applying ${pendingSelected.length} selected rule(s) to Gmail...`;
     this.errorBanner = null;
     this.successBanner = null;
     this.render();
@@ -276,7 +337,7 @@ export class GmailFilterPanel {
       const results = await sendLongExtensionMessage<ApplyRuleResult[]>(
         {
           type: 'APPLY_RULES_BATCH',
-          rules: pending,
+          rules: pendingSelected,
           applyRetroactively: this.applyRetroactively,
         },
         { runtime: this.runtime }
@@ -404,7 +465,7 @@ export class GmailFilterPanel {
     actions.append(settingsBtn, closeBtn);
     header.append(left, actions);
 
-    if (this.loading || this.applyingRuleId) {
+    if (this.loading || this.refining || this.applyingRuleId) {
       const track = this.doc.createElement('div');
       track.className = 'ggf-progress-track';
       track.setAttribute('role', 'progressbar');
@@ -556,6 +617,83 @@ export class GmailFilterPanel {
         empty.textContent = 'No new rules were suggested for this scope.';
         frag.appendChild(empty);
       } else {
+        const unapplied = this.analysis.rules.filter((r) => !r.applied);
+        if (unapplied.length > 0) {
+          // Refine proposals prompt card
+          const refineCard = this.doc.createElement('div');
+          refineCard.className = 'ggf-refine-card';
+          const refineLabel = this.doc.createElement('label');
+          refineLabel.className = 'ggf-section-label';
+          refineLabel.textContent = 'Refine proposals with Gemini';
+          refineLabel.setAttribute('for', 'ggf-refine-input');
+
+          const refineInput = this.doc.createElement('textarea');
+          refineInput.id = 'ggf-refine-input';
+          refineInput.className = 'ggf-textarea';
+          refineInput.dataset.testid = 'refine-input';
+          refineInput.value = this.refinementPrompt;
+          refineInput.disabled = this.refining || this.loading;
+          refineInput.placeholder =
+            'e.g. "Don\'t archive Finance/Banking, move Subito under Shopping/Subito, remove LinkedIn"';
+          refineInput.addEventListener('input', () => {
+            this.refinementPrompt = refineInput.value;
+            const btn = this.shadow.querySelector<HTMLButtonElement>('[data-testid="refine-btn"]');
+            if (btn) btn.disabled = this.refining || this.loading || !this.refinementPrompt.trim();
+          });
+
+          const refineRow = this.doc.createElement('div');
+          refineRow.className = 'ggf-refine-row';
+          const refineBtn = this.doc.createElement('button');
+          refineBtn.type = 'button';
+          refineBtn.className = 'ggf-btn ggf-btn-tonal ggf-btn-sm';
+          refineBtn.dataset.testid = 'refine-btn';
+          refineBtn.disabled = this.refining || this.loading || !this.refinementPrompt.trim();
+          if (this.refining) {
+            const sparkle = createSparkleLogo();
+            sparkle.setAttribute('class', 'ggf-sparkle-loading');
+            const path = sparkle.querySelector('path');
+            if (path) path.setAttribute('fill', 'currentColor');
+            refineBtn.append(sparkle, this.doc.createTextNode('Refining...'));
+          } else {
+            refineBtn.textContent = 'Refine Rules';
+          }
+          refineBtn.addEventListener('click', () => void this.handleRefineRules());
+          refineRow.appendChild(refineBtn);
+
+          refineCard.append(refineLabel, refineInput, refineRow);
+          frag.appendChild(refineCard);
+
+          // Selection bar
+          const selectedCount = unapplied.filter((r) => r.selected !== false).length;
+          const selBar = this.doc.createElement('div');
+          selBar.className = 'ggf-selection-bar';
+          const selCountSpan = this.doc.createElement('span');
+          selCountSpan.dataset.testid = 'selection-count';
+          selCountSpan.textContent = `${selectedCount} of ${unapplied.length} selected`;
+
+          const selActions = this.doc.createElement('div');
+          selActions.className = 'ggf-selection-actions';
+          const selAllBtn = this.doc.createElement('button');
+          selAllBtn.type = 'button';
+          selAllBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+          selAllBtn.textContent = 'Select all';
+          selAllBtn.addEventListener('click', () => {
+            for (const r of unapplied) r.selected = true;
+            this.render();
+          });
+          const selNoneBtn = this.doc.createElement('button');
+          selNoneBtn.type = 'button';
+          selNoneBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+          selNoneBtn.textContent = 'None';
+          selNoneBtn.addEventListener('click', () => {
+            for (const r of unapplied) r.selected = false;
+            this.render();
+          });
+          selActions.append(selAllBtn, selNoneBtn);
+          selBar.append(selCountSpan, selActions);
+          frag.appendChild(selBar);
+        }
+
         for (const rule of this.analysis.rules) {
           frag.appendChild(this.renderRuleCard(rule));
         }
@@ -566,20 +704,45 @@ export class GmailFilterPanel {
   }
 
   private renderRuleCard(rule: ProposedLabelRule): HTMLElement {
+    const isSelected = rule.selected !== false;
     const card = this.doc.createElement('div');
-    card.className = `ggf-rule-card${rule.applied ? ' ggf-rule-applied' : ''}`;
+    const stateClass = rule.applied
+      ? ' ggf-rule-applied'
+      : isSelected
+        ? ' ggf-rule-selected'
+        : ' ggf-rule-unselected';
+    card.className = `ggf-rule-card${stateClass}`;
     card.dataset.testid = `rule-card-${rule.id}`;
 
     const header = this.doc.createElement('div');
     header.className = 'ggf-rule-header';
+
+    const titleWrap = this.doc.createElement('div');
+    titleWrap.className = 'ggf-rule-title-wrap';
+    if (!rule.applied) {
+      const selectCb = this.doc.createElement('input');
+      selectCb.type = 'checkbox';
+      selectCb.className = 'ggf-rule-check';
+      selectCb.checked = isSelected;
+      selectCb.disabled = this.loading || this.refining;
+      selectCb.dataset.testid = `select-rule-${rule.id}`;
+      selectCb.setAttribute('aria-label', `Select rule ${rule.title}`);
+      selectCb.addEventListener('change', () => {
+        rule.selected = selectCb.checked;
+        this.render();
+      });
+      titleWrap.appendChild(selectCb);
+    }
+
     const title = this.doc.createElement('h3');
     title.className = 'ggf-rule-title';
     title.textContent = rule.title;
+    titleWrap.appendChild(title);
 
     const badge = this.doc.createElement('span');
     badge.className = `ggf-badge ggf-badge-${rule.confidence}`;
     badge.textContent = rule.applied ? 'Applied' : `${rule.confidence} match`;
-    header.append(title, badge);
+    header.append(titleWrap, badge);
 
     const reasoning = this.doc.createElement('p');
     reasoning.className = 'ggf-reasoning';
@@ -722,15 +885,23 @@ export class GmailFilterPanel {
     exportBtn.addEventListener('click', () => this.handleExportXml());
 
     const pendingCount = this.analysis?.rules.filter((r) => !r.applied).length ?? 0;
-    const applyAllBtn = this.doc.createElement('button');
-    applyAllBtn.type = 'button';
-    applyAllBtn.className = 'ggf-btn ggf-btn-primary ggf-btn-sm';
-    applyAllBtn.dataset.testid = 'apply-all-btn';
-    applyAllBtn.disabled = pendingCount === 0 || this.loading;
-    applyAllBtn.textContent = pendingCount > 0 ? `Apply All (${pendingCount})` : 'All Applied';
-    applyAllBtn.addEventListener('click', () => void this.handleApplyAll());
+    const selectedCount =
+      this.analysis?.rules.filter((r) => !r.applied && r.selected !== false).length ?? 0;
+    const applySelectedBtn = this.doc.createElement('button');
+    applySelectedBtn.type = 'button';
+    applySelectedBtn.className = 'ggf-btn ggf-btn-primary ggf-btn-sm';
+    applySelectedBtn.dataset.testid = 'apply-all-btn';
+    applySelectedBtn.disabled = selectedCount === 0 || this.loading || this.refining;
+    if (pendingCount === 0) {
+      applySelectedBtn.textContent = 'All Applied';
+    } else if (selectedCount === 0) {
+      applySelectedBtn.textContent = 'Select Rules to Apply';
+    } else {
+      applySelectedBtn.textContent = `Apply Selected (${selectedCount})`;
+    }
+    applySelectedBtn.addEventListener('click', () => void this.handleApplySelected());
 
-    footer.append(exportBtn, applyAllBtn);
+    footer.append(exportBtn, applySelectedBtn);
     return footer;
   }
 

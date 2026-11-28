@@ -6,7 +6,7 @@ import {
   ExtensionMessage,
   ExtensionResponse,
 } from '../shared/types';
-import { generateLabelingRules } from './gemini-api';
+import { generateLabelingRules, refineLabelingRules } from './gemini-api';
 import { GmailApiClient, GmailAuthError } from './gmail-api';
 import {
   getOAuthRedirectUri,
@@ -108,6 +108,50 @@ async function handleMessage(
           summary: geminiResult.summary,
         };
         return result;
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    case 'REFINE_RULES': {
+      const settings = await loadSettings();
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+      if (!settings.geminiApiKey) {
+        throw new Error('Please add your Gemini API key in Settings first.');
+      }
+
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        onProgress?.('Refining proposed rules with Gemini...');
+        const [existingLabels, existingFilters] = await Promise.all([
+          gmail.listLabels(),
+          gmail.listFilters(),
+        ]);
+
+        const refined = await refineLabelingRules({
+          apiKey: settings.geminiApiKey,
+          model: settings.geminiModel,
+          currentRules: message.currentRules,
+          refinementPrompt: message.refinementPrompt,
+          existingLabels,
+          existingFilters,
+        });
+
+        return {
+          summary: refined.summary,
+          rules: refined.rules,
+          existingLabelNames: existingLabels
+            .filter((l) => l.type === 'user')
+            .map((l) => l.name),
+          existingLabelCount: existingLabels.filter((l) => l.type === 'user').length,
+          existingFilterCount: existingFilters.length,
+        };
       } catch (err) {
         if (err instanceof GmailAuthError) {
           await signOutFromGoogle();
