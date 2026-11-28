@@ -150,7 +150,7 @@ export async function generateLabelingRules(
     };
   }
 
-  const model = input.model.trim() || 'gemini-2.5-flash';
+  const model = input.model.trim() || 'gemini-3.8-flash';
   const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey.trim())}`;
   const prompt = buildGeminiPrompt(input);
 

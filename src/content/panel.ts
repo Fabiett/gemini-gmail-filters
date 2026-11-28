@@ -706,7 +706,7 @@ export class GmailFilterPanel {
     const modelSelect = this.doc.createElement('select');
     modelSelect.id = 'ggf-gemini-model';
     modelSelect.className = 'ggf-select';
-    for (const m of ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']) {
+    for (const m of ['gemini-3.8-flash', 'gemini-3.8-pro', 'gemini-2.5-flash', 'gemini-2.5-pro']) {
       const opt = this.doc.createElement('option');
       opt.value = m;
       opt.textContent = m;

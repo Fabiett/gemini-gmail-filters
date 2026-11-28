@@ -8,7 +8,7 @@ export interface ExtensionSettings {
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-3.8-flash',
   googleClientId: '',
   maxEmailsToAnalyze: 40,
   customInstructions: '',
