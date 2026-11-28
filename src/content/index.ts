@@ -65,29 +65,58 @@ function buildToolbarButton(onClick: () => void): HTMLButtonElement {
   return btn;
 }
 
-function findGmailMountPoint(): HTMLElement | null {
-  // Prefer Gmail's top header utility area (next to Support / Settings / Apps)
-  const selectors = [
-    'header[role="banner"] [data-ggf-mount]',
-    'header[role="banner"] div.gb_Ed',
-    'header[role="banner"] div.gb_Re',
-    'header[role="banner"] div[role="region"]',
-    'div[gh="mtb"]',
-  ];
+interface MountTarget {
+  parent: HTMLElement;
+  before: ChildNode | null;
+}
 
-  for (const sel of selectors) {
-    const el = document.querySelector<HTMLElement>(sel);
-    if (el) return el;
+function findGmailMountTarget(): MountTarget | null {
+  const explicitMount = document.querySelector<HTMLElement>('header[role="banner"] [data-ggf-mount]');
+  if (explicitMount) {
+    return { parent: explicitMount, before: explicitMount.firstChild };
   }
 
-  return document.querySelector<HTMLElement>('header[role="banner"]');
+  const header = document.querySelector<HTMLElement>('header[role="banner"]');
+  if (header) {
+    // Find the visible 64px Gmail top bar row containing the search form and account controls
+    const searchForm = header.querySelector<HTMLElement>('form[role="search"]');
+    if (searchForm) {
+      let rowChild: HTMLElement | null = searchForm;
+      while (rowChild && rowChild.parentElement && rowChild.parentElement.parentElement !== header) {
+        rowChild = rowChild.parentElement;
+      }
+      const headerRow = rowChild?.parentElement;
+      if (headerRow && rowChild) {
+        // Insert cleanly right after the search/utility section (just before Google Apps / Account)
+        return { parent: headerRow, before: rowChild.nextSibling };
+      }
+    }
+
+    const accountLink = header.querySelector<HTMLElement>('a[href*="SignOutOptions"]');
+    if (accountLink) {
+      let accountGroup: HTMLElement | null = accountLink;
+      while (accountGroup && accountGroup.parentElement && accountGroup.parentElement.parentElement !== header) {
+        accountGroup = accountGroup.parentElement;
+      }
+      if (accountGroup?.parentElement) {
+        return { parent: accountGroup.parentElement, before: accountGroup };
+      }
+    }
+  }
+
+  return null;
 }
 
 export function bootstrapGmailExtension(): { panel: GmailFilterPanel; cleanup: () => void } {
   const panel = new GmailFilterPanel();
 
+  let lastTheme = detectGmailTheme();
+
   const applyButtonTheme = (btn: HTMLButtonElement) => {
-    const isDark = detectGmailTheme() === 'dark';
+    const currentTheme = detectGmailTheme();
+    if (currentTheme === lastTheme) return;
+    lastTheme = currentTheme;
+    const isDark = currentTheme === 'dark';
     btn.style.border = isDark ? '1px solid #3c4043' : '1px solid #dadce0';
     btn.style.background = isDark ? '#282a2c' : '#edf2fa';
     btn.style.color = isDark ? '#e3e3e3' : '#041e49';
@@ -104,18 +133,19 @@ export function bootstrapGmailExtension(): { panel: GmailFilterPanel; cleanup: (
       return;
     }
 
-    const mount = findGmailMountPoint();
+    const target = findGmailMountTarget();
     const btn = buildToolbarButton(() => {
       void panel.toggle();
     });
 
-    if (mount) {
-      mount.insertBefore(btn, mount.firstChild);
+    if (target) {
+      btn.style.alignSelf = 'center';
+      target.parent.insertBefore(btn, target.before);
     } else {
       // Subtle floating fallback if Gmail's banner hasn't mounted yet
       Object.assign(btn.style, {
         position: 'fixed',
-        top: '12px',
+        top: '14px',
         right: '16px',
         zIndex: '9998',
       });
