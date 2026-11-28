@@ -1,4 +1,4 @@
-import { RuntimeLike, sendExtensionMessage } from '../shared/messaging';
+import { RuntimeLike, sendExtensionMessage, sendLongExtensionMessage } from '../shared/messaging';
 import { buildGmailSearchQuery, exportRulesToGmailXml } from '../shared/rule-utils';
 import {
   AnalysisResult,
@@ -198,20 +198,32 @@ export class GmailFilterPanel {
 
   private async handleAnalyze(): Promise<void> {
     this.loading = true;
-    this.loadingMessage = 'Reading emails & asking Gemini for labeling rules...';
+    this.loadingMessage = 'Reading emails & asking Gemini...';
     this.errorBanner = null;
     this.successBanner = null;
     this.render();
 
     try {
-      this.analysis = await this.callBg<AnalysisResult>({
-        type: 'ANALYZE_EMAILS',
-        options: {
-          query: this.searchScope,
-          maxEmails: this.settings.maxEmailsToAnalyze,
-          customInstructions: this.settings.customInstructions,
+      this.analysis = await sendLongExtensionMessage<AnalysisResult>(
+        {
+          type: 'ANALYZE_EMAILS',
+          options: {
+            query: this.searchScope,
+            maxEmails: this.settings.maxEmailsToAnalyze,
+            customInstructions: this.settings.customInstructions,
+          },
         },
-      });
+        {
+          runtime: this.runtime,
+          onProgress: (text) => {
+            this.loadingMessage = text;
+            const btn = this.shadow.querySelector<HTMLButtonElement>('[data-testid="analyze-btn"]');
+            if (btn && btn.lastChild && btn.lastChild.nodeType === Node.TEXT_NODE) {
+              btn.lastChild.textContent = text;
+            }
+          },
+        }
+      );
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
     } finally {
@@ -261,11 +273,14 @@ export class GmailFilterPanel {
     this.render();
 
     try {
-      const results = await this.callBg<ApplyRuleResult[]>({
-        type: 'APPLY_RULES_BATCH',
-        rules: pending,
-        applyRetroactively: this.applyRetroactively,
-      });
+      const results = await sendLongExtensionMessage<ApplyRuleResult[]>(
+        {
+          type: 'APPLY_RULES_BATCH',
+          rules: pending,
+          applyRetroactively: this.applyRetroactively,
+        },
+        { runtime: this.runtime }
+      );
       for (const res of results) {
         const match = this.analysis.rules.find((r) => r.id === res.ruleId);
         if (match) {

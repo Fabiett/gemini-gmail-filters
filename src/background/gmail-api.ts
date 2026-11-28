@@ -108,7 +108,11 @@ export class GmailApiClient {
     return res?.filter ?? [];
   }
 
-  async listRecentMessages(maxResults: number, query?: string): Promise<EmailSummary[]> {
+  async listRecentMessages(
+    maxResults: number,
+    query?: string,
+    onProgress?: (fetched: number, total: number) => void
+  ): Promise<EmailSummary[]> {
     const targetCount = Math.max(1, Math.min(500, Math.round(maxResults)));
     const ids: string[] = [];
     let pageToken: string | undefined;
@@ -138,6 +142,7 @@ export class GmailApiClient {
 
     const cappedIds = ids.slice(0, targetCount);
     if (cappedIds.length === 0) return [];
+    onProgress?.(0, cappedIds.length);
 
     const results: EmailSummary[] = [];
     const batchSize = 20;
@@ -153,6 +158,7 @@ export class GmailApiClient {
       for (const raw of fetched) {
         results.push(parseMessageMetadata(raw));
       }
+      onProgress?.(results.length, cappedIds.length);
       if (i + batchSize < cappedIds.length) {
         await new Promise((r) => setTimeout(r, 120));
       }

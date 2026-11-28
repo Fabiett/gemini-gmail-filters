@@ -27,7 +27,10 @@ async function getAuthStatus(): Promise<AuthStatus> {
   };
 }
 
-async function handleMessage(message: ExtensionMessage): Promise<unknown> {
+async function handleMessage(
+  message: ExtensionMessage,
+  onProgress?: (text: string) => void
+): Promise<unknown> {
   switch (message.type) {
     case 'GET_SETTINGS': {
       return loadSettings();
@@ -73,12 +76,16 @@ async function handleMessage(message: ExtensionMessage): Promise<unknown> {
       const maxEmails = message.options?.maxEmails ?? settings.maxEmailsToAnalyze;
 
       try {
+        onProgress?.('Reading labels, filters & emails...');
         const [emails, existingLabels, existingFilters] = await Promise.all([
-          gmail.listRecentMessages(maxEmails, message.options?.query),
+          gmail.listRecentMessages(maxEmails, message.options?.query, (fetched, total) => {
+            onProgress?.(`Fetching emails (${fetched}/${total})...`);
+          }),
           gmail.listLabels(),
           gmail.listFilters(),
         ]);
 
+        onProgress?.(`Asking Gemini to analyze ${emails.length} emails...`);
         const geminiResult = await generateLabelingRules({
           apiKey: settings.geminiApiKey,
           model: settings.geminiModel,
@@ -163,12 +170,79 @@ async function handleMessage(message: ExtensionMessage): Promise<unknown> {
   }
 }
 
+interface RuntimePortLike {
+  name: string;
+  onMessage: { addListener: (fn: (msg: { message: ExtensionMessage }) => void) => void };
+  onDisconnect: { addListener: (fn: () => void) => void };
+  postMessage: (msg: unknown) => void;
+}
+
 const browserRuntime = (
   globalThis as unknown as {
-    browser?: { runtime?: { onMessage?: { addListener: (fn: (msg: ExtensionMessage) => Promise<ExtensionResponse>) => void } } };
-    chrome?: { runtime?: { onMessage?: { addListener: (fn: (msg: ExtensionMessage, sender: unknown, sendResponse: (res: ExtensionResponse) => void) => boolean) => void } } };
+    browser?: {
+      runtime?: {
+        onMessage?: { addListener: (fn: (msg: ExtensionMessage) => Promise<ExtensionResponse>) => void };
+        onConnect?: { addListener: (fn: (port: RuntimePortLike) => void) => void };
+      };
+    };
+    chrome?: {
+      runtime?: {
+        onMessage?: { addListener: (fn: (msg: ExtensionMessage, sender: unknown, sendResponse: (res: ExtensionResponse) => void) => boolean) => void };
+        onConnect?: { addListener: (fn: (port: RuntimePortLike) => void) => void };
+      };
+    };
   }
 );
+
+function attachPortListener(onConnect?: { addListener: (fn: (port: RuntimePortLike) => void) => void }) {
+  if (!onConnect) return;
+  onConnect.addListener((port) => {
+    if (port.name !== 'ggf-long-task') return;
+    let disconnected = false;
+    port.onDisconnect.addListener(() => {
+      disconnected = true;
+    });
+
+    port.onMessage.addListener((payload) => {
+      const keepAlive = setInterval(() => {
+        if (!disconnected) {
+          try {
+            port.postMessage({ type: 'PING' });
+          } catch {
+            // Port closed
+          }
+        }
+      }, 15_000);
+
+      handleMessage(payload.message, (text) => {
+        if (!disconnected) {
+          try {
+            port.postMessage({ type: 'PROGRESS', text });
+          } catch {
+            // Port closed
+          }
+        }
+      })
+        .then((data) => {
+          if (!disconnected) {
+            port.postMessage({ type: 'RESULT', ok: true, data });
+          }
+        })
+        .catch((err) => {
+          if (!disconnected) {
+            port.postMessage({
+              type: 'RESULT',
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })
+        .finally(() => {
+          clearInterval(keepAlive);
+        });
+    });
+  });
+}
 
 if (browserRuntime.browser?.runtime?.onMessage) {
   browserRuntime.browser.runtime.onMessage.addListener((message: ExtensionMessage) => {
@@ -179,6 +253,7 @@ if (browserRuntime.browser?.runtime?.onMessage) {
         error: err instanceof Error ? err.message : String(err),
       }));
   });
+  attachPortListener(browserRuntime.browser.runtime.onConnect);
 } else if (browserRuntime.chrome?.runtime?.onMessage) {
   browserRuntime.chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     handleMessage(message)
@@ -191,6 +266,7 @@ if (browserRuntime.browser?.runtime?.onMessage) {
       );
     return true;
   });
+  attachPortListener(browserRuntime.chrome.runtime.onConnect);
 }
 
 export { handleMessage };

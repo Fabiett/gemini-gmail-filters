@@ -1,7 +1,20 @@
 import { ExtensionMessage, ExtensionResponse } from './types';
 
+export interface PortLike {
+  postMessage(message: unknown): void;
+  disconnect(): void;
+  onMessage: { addListener(fn: (msg: PortEvent) => void): void };
+  onDisconnect: { addListener(fn: () => void): void };
+}
+
+type PortEvent =
+  | { type: 'PING' }
+  | { type: 'PROGRESS'; text: string }
+  | { type: 'RESULT'; ok: boolean; data?: unknown; error?: string };
+
 export interface RuntimeLike {
   sendMessage<T = unknown>(message: ExtensionMessage): Promise<ExtensionResponse<T>>;
+  connect?(info: { name: string }): PortLike;
 }
 
 function getRuntime(): RuntimeLike {
@@ -28,4 +41,51 @@ export async function sendExtensionMessage<T = unknown>(
     throw new Error(response.error || 'Unknown extension error');
   }
   return response.data as T;
+}
+
+/**
+ * Uses a long-lived runtime Port with keep-alive pings and live progress updates
+ * so Firefox MV3 event pages never time out mid-request during large email analyses.
+ */
+export async function sendLongExtensionMessage<T = unknown>(
+  message: ExtensionMessage,
+  options: {
+    runtime?: RuntimeLike;
+    onProgress?: (text: string) => void;
+  } = {}
+): Promise<T> {
+  const runtime = options.runtime ?? getRuntime();
+  if (typeof runtime.connect !== 'function') {
+    return sendExtensionMessage<T>(message, runtime);
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const port = runtime.connect!({ name: 'ggf-long-task' });
+    let settled = false;
+
+    port.onMessage.addListener((ev: PortEvent) => {
+      if (ev.type === 'PROGRESS') {
+        options.onProgress?.(ev.text);
+        return;
+      }
+      if (ev.type === 'RESULT') {
+        settled = true;
+        port.disconnect();
+        if (ev.ok) {
+          resolve(ev.data as T);
+        } else {
+          reject(new Error(ev.error || 'Unknown extension error'));
+        }
+      }
+    });
+
+    port.onDisconnect.addListener(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('Background task disconnected unexpectedly. Please try again.'));
+      }
+    });
+
+    port.postMessage({ message });
+  });
 }
