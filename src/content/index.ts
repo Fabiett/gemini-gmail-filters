@@ -128,29 +128,31 @@ export function bootstrapGmailExtension(): { panel: GmailFilterPanel; cleanup: (
 
   const ensureButton = () => {
     const existing = document.getElementById(BUTTON_ID) as HTMLButtonElement | null;
+    const target = findGmailMountTarget();
+
     if (existing) {
       applyButtonTheme(existing);
+      if (target && existing.parentElement !== target.parent) {
+        existing.style.position = '';
+        existing.style.top = '';
+        existing.style.right = '';
+        existing.style.zIndex = '';
+        existing.style.alignSelf = 'center';
+        target.parent.insertBefore(existing, target.before);
+      }
       return;
     }
 
-    const target = findGmailMountTarget();
+    if (!target) {
+      // Wait for Gmail's top header banner to finish mounting rather than overlaying the profile icon
+      return;
+    }
+
     const btn = buildToolbarButton(() => {
       void panel.toggle();
     });
-
-    if (target) {
-      btn.style.alignSelf = 'center';
-      target.parent.insertBefore(btn, target.before);
-    } else {
-      // Subtle floating fallback if Gmail's banner hasn't mounted yet
-      Object.assign(btn.style, {
-        position: 'fixed',
-        top: '14px',
-        right: '16px',
-        zIndex: '9998',
-      });
-      document.body.appendChild(btn);
-    }
+    btn.style.alignSelf = 'center';
+    target.parent.insertBefore(btn, target.before);
   };
 
   ensureButton();
