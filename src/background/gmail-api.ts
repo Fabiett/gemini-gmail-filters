@@ -109,23 +109,40 @@ export class GmailApiClient {
   }
 
   async listRecentMessages(maxResults: number, query?: string): Promise<EmailSummary[]> {
-    const params = new URLSearchParams({
-      maxResults: String(Math.max(1, Math.min(100, maxResults))),
-    });
-    if (query?.trim()) {
-      params.set('q', query.trim());
+    const targetCount = Math.max(1, Math.min(500, Math.round(maxResults)));
+    const ids: string[] = [];
+    let pageToken: string | undefined;
+
+    while (ids.length < targetCount) {
+      const remaining = targetCount - ids.length;
+      const params = new URLSearchParams({
+        maxResults: String(Math.min(500, remaining)),
+      });
+      if (query?.trim()) {
+        params.set('q', query.trim());
+      }
+      if (pageToken) {
+        params.set('pageToken', pageToken);
+      }
+
+      const listRes = await this.request<
+        { messages?: Array<{ id: string; threadId: string }>; nextPageToken?: string } | undefined
+      >(`/messages?${params.toString()}`);
+
+      const pageIds = (listRes?.messages ?? []).map((m) => m.id);
+      if (pageIds.length === 0) break;
+      ids.push(...pageIds);
+      pageToken = listRes?.nextPageToken;
+      if (!pageToken) break;
     }
 
-    const listRes = await this.request<{ messages?: Array<{ id: string; threadId: string }> } | undefined>(
-      `/messages?${params.toString()}`
-    );
-    const ids = (listRes?.messages ?? []).map((m) => m.id);
-    if (ids.length === 0) return [];
+    const cappedIds = ids.slice(0, targetCount);
+    if (cappedIds.length === 0) return [];
 
     const results: EmailSummary[] = [];
-    const batchSize = 10;
-    for (let i = 0; i < ids.length; i += batchSize) {
-      const batch = ids.slice(i, i + batchSize);
+    const batchSize = 20;
+    for (let i = 0; i < cappedIds.length; i += batchSize) {
+      const batch = cappedIds.slice(i, i + batchSize);
       const fetched = await Promise.all(
         batch.map((id) =>
           this.request<RawGmailMessage>(
@@ -135,6 +152,9 @@ export class GmailApiClient {
       );
       for (const raw of fetched) {
         results.push(parseMessageMetadata(raw));
+      }
+      if (i + batchSize < cappedIds.length) {
+        await new Promise((r) => setTimeout(r, 120));
       }
     }
 

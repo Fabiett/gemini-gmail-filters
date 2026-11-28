@@ -10,7 +10,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   geminiApiKey: '',
   geminiModel: 'gemini-3.8-flash',
   googleClientId: '',
-  maxEmailsToAnalyze: 40,
+  maxEmailsToAnalyze: 200,
   customInstructions: '',
 };
 

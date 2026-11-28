@@ -736,13 +736,13 @@ export class GmailFilterPanel {
     const maxField = this.doc.createElement('div');
     maxField.className = 'ggf-field';
     const maxLabel = this.doc.createElement('label');
-    maxLabel.textContent = 'Max emails per analysis (5–100)';
+    maxLabel.textContent = 'Max emails per analysis (5–500)';
     maxLabel.setAttribute('for', 'ggf-max-emails');
     const maxInput = this.doc.createElement('input');
     maxInput.id = 'ggf-max-emails';
     maxInput.type = 'number';
     maxInput.min = '5';
-    maxInput.max = '100';
+    maxInput.max = '500';
     maxInput.className = 'ggf-input';
     maxInput.value = String(this.settings.maxEmailsToAnalyze);
     maxField.append(maxLabel, maxInput);
@@ -794,7 +794,7 @@ export class GmailFilterPanel {
             geminiApiKey: keyInput.value,
             geminiModel: modelSelect.value,
             googleClientId: clientInput.value,
-            maxEmailsToAnalyze: Number(maxInput.value) || 40,
+            maxEmailsToAnalyze: Number(maxInput.value) || 200,
           },
         });
         this.authStatus = await this.callBg<AuthStatus>({ type: 'GET_AUTH_STATUS' });

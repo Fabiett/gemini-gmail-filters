@@ -71,5 +71,5 @@ export async function clearOAuthToken(storage: StorageLike = getBrowserStorage()
 
 function clampMaxEmails(n: number): number {
   if (!Number.isFinite(n)) return DEFAULT_SETTINGS.maxEmailsToAnalyze;
-  return Math.max(5, Math.min(100, Math.round(n)));
+  return Math.max(5, Math.min(500, Math.round(n)));
 }
