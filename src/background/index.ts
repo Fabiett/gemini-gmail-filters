@@ -88,10 +88,15 @@ async function handleMessage(message: ExtensionMessage): Promise<unknown> {
           customInstructions: message.options?.customInstructions ?? settings.customInstructions,
         });
 
+        const userLabelNames = existingLabels
+          .filter((l) => l.type === 'user')
+          .map((l) => l.name);
+
         const result: AnalysisResult = {
           analyzedCount: emails.length,
-          existingLabelCount: existingLabels.filter((l) => l.type === 'user').length,
+          existingLabelCount: userLabelNames.length,
           existingFilterCount: existingFilters.length,
+          existingLabelNames: userLabelNames,
           rules: geminiResult.rules,
           summary: geminiResult.summary,
         };

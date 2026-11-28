@@ -33,15 +33,32 @@ const existingLabels: GmailLabel[] = [
 ];
 
 describe('gemini-api', () => {
-  it('builds a prompt including existing user labels, filters, and custom instructions', () => {
+  it('builds a prompt resolving existing user labels, filter label names/actions, and email currentLabels', () => {
     const prompt = buildGeminiPrompt({
-      emails: sampleEmails,
+      emails: [
+        ...sampleEmails,
+        {
+          ...sampleEmails[1],
+          id: '3',
+          labelIds: ['INBOX', 'L1'],
+        },
+      ],
       existingLabels,
-      existingFilters: [],
+      existingFilters: [
+        {
+          id: 'f1',
+          criteria: { from: 'receipts@stripe.com' },
+          action: { addLabelIds: ['L1'], removeLabelIds: ['INBOX', 'UNREAD'] },
+        },
+      ],
       customInstructions: 'Archive all newsletters',
     });
 
     expect(prompt).toContain('Finance/Receipts');
+    expect(prompt).toContain('"addLabels":["Finance/Receipts"]');
+    expect(prompt).toContain('"archive":true');
+    expect(prompt).toContain('"markRead":true');
+    expect(prompt).toContain('"currentLabels":["Finance/Receipts"]');
     expect(prompt).toContain('notifications@github.com');
     expect(prompt).toContain('Archive all newsletters');
     expect(prompt).not.toContain('Existing User Labels (2)'); // system INBOX filtered out

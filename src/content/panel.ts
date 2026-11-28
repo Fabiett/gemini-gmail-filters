@@ -567,7 +567,7 @@ export class GmailFilterPanel {
       chips.appendChild(chip);
     }
 
-    // Editable label name
+    // Editable label name with Existing/New badge
     const labelRow = this.doc.createElement('div');
     labelRow.className = 'ggf-label-input-row';
     const labelCaption = this.doc.createElement('span');
@@ -579,10 +579,28 @@ export class GmailFilterPanel {
     labelInput.value = rule.actions.labelName;
     labelInput.disabled = Boolean(rule.applied);
     labelInput.setAttribute('aria-label', `Label name for ${rule.title}`);
+
+    const existingSet = new Set(
+      (this.analysis?.existingLabelNames ?? []).map((n) => n.trim().toLowerCase())
+    );
+    const labelStatusBadge = this.doc.createElement('span');
+    const updateLabelBadge = (val: string) => {
+      const isExisting =
+        existingSet.size > 0
+          ? existingSet.has(val.trim().toLowerCase())
+          : Boolean(rule.reusesExistingLabel);
+      labelStatusBadge.className = isExisting
+        ? 'ggf-badge ggf-badge-high'
+        : 'ggf-badge ggf-badge-medium';
+      labelStatusBadge.textContent = isExisting ? 'Existing' : 'New';
+    };
+    updateLabelBadge(rule.actions.labelName);
+
     labelInput.addEventListener('input', () => {
       rule.actions.labelName = labelInput.value;
+      updateLabelBadge(labelInput.value);
     });
-    labelRow.append(labelCaption, labelInput);
+    labelRow.append(labelCaption, labelInput, labelStatusBadge);
 
     // Action toggles
     const toggles = this.doc.createElement('div');

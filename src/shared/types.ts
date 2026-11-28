@@ -85,6 +85,7 @@ export interface ProposedLabelRule {
   criteria: RuleCriteria;
   actions: RuleActions;
   matchedSubjects: string[];
+  reusesExistingLabel?: boolean;
   applied?: boolean;
   appliedFilterId?: string;
   retroactiveCount?: number;
@@ -94,6 +95,7 @@ export interface AnalysisResult {
   analyzedCount: number;
   existingLabelCount: number;
   existingFilterCount: number;
+  existingLabelNames?: string[];
   rules: ProposedLabelRule[];
   summary: string;
 }

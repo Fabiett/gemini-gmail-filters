@@ -86,35 +86,65 @@ const RESPONSE_SCHEMA = {
 };
 
 export function buildGeminiPrompt(input: Omit<GeminiRuleGenerationInput, 'apiKey' | 'model'>): string {
+  const labelIdToName = new Map<string, string>();
+  for (const label of input.existingLabels) {
+    labelIdToName.set(label.id, label.name);
+  }
+
   const userLabels = input.existingLabels
     .filter((l) => l.type === 'user')
     .map((l) => l.name)
-    .sort();
+    .sort((a, b) => a.localeCompare(b));
 
-  const filterDigest = input.existingFilters.slice(0, 40).map((f) => ({
-    criteria: f.criteria,
-    addLabelIds: f.action.addLabelIds ?? [],
-  }));
+  const userLabelIdSet = new Set(
+    input.existingLabels.filter((l) => l.type === 'user').map((l) => l.id)
+  );
 
-  const emailDigest = input.emails.map((e) => ({
-    from: e.from,
-    to: e.to,
-    subject: e.subject,
-    snippet: e.snippet.slice(0, 160),
-    listId: e.listId,
-    hasAttachment: e.hasAttachment,
-  }));
+  const filterDigest = input.existingFilters.map((f) => {
+    const addIds = f.action.addLabelIds ?? [];
+    const removeIds = f.action.removeLabelIds ?? [];
+    const addLabels = addIds
+      .filter((id) => id !== 'STARRED')
+      .map((id) => labelIdToName.get(id) ?? id);
+
+    return {
+      criteria: f.criteria,
+      addLabels,
+      archive: removeIds.includes('INBOX'),
+      markRead: removeIds.includes('UNREAD'),
+      star: addIds.includes('STARRED'),
+      neverSpam: removeIds.includes('SPAM'),
+    };
+  });
+
+  const emailDigest = input.emails.map((e) => {
+    const currentUserLabels = e.labelIds
+      .filter((id) => userLabelIdSet.has(id))
+      .map((id) => labelIdToName.get(id) ?? id);
+
+    return {
+      from: e.from,
+      to: e.to,
+      subject: e.subject,
+      snippet: e.snippet.slice(0, 160),
+      listId: e.listId,
+      hasAttachment: e.hasAttachment,
+      ...(currentUserLabels.length > 0 ? { currentLabels: currentUserLabels } : {}),
+    };
+  });
 
   const sections = [
     'You are an expert Gmail organization assistant.',
-    'Analyze the user\'s recent emails and propose practical, high-precision Gmail filter rules to organize their inbox with labels.',
+    'Analyze the user\'s existing labels, existing filter rules, and recent emails to propose practical, high-precision Gmail filter rules that integrate seamlessly with their current setup.',
     '',
     'Guidelines:',
-    '- Reuse existing user labels when a clear match exists; otherwise propose clean, intuitive labels (e.g. "Finance/Receipts", "Dev/Notifications", "Newsletters", "Shopping/Orders").',
-    '- Avoid duplicating rules that already exist in Existing Filters.',
+    '- FIRST study the Existing User Labels, Existing Filter Rules, and any currentLabels already applied to recent emails so you understand the user\'s taxonomy, naming style, language, and hierarchy.',
+    '- Strongly prefer reusing an existing user label (exact name) or nesting under an existing parent label (e.g. "ExistingParent/Subcategory") when it fits, rather than creating redundant or conflicting top-level labels.',
+    '- NEVER propose a rule that duplicates or overlaps an existing filter rule for the same sender/domain/query.',
+    '- Match the naming style and language of the user\'s existing labels when creating any new label.',
     '- Prefer durable, generalizable criteria (domains like "@stripe.com", List-Id via query, or clear sender patterns) rather than overly narrow one-off subjects.',
-    '- Only set archive=true for low-urgency automated emails (newsletters, receipts, CI alerts) unless the user asks otherwise.',
-    '- Propose between 2 and 8 high-value rules (or fewer if the sample is very small).',
+    '- Only set archive=true for low-urgency automated emails (newsletters, receipts, CI alerts) unless the user\'s existing rules or preferences indicate otherwise.',
+    '- Propose between 2 and 8 high-value rules (or fewer if the sample is very small or already well-covered by existing filters).',
   ];
 
   if (input.customInstructions?.trim()) {
@@ -126,7 +156,7 @@ export function buildGeminiPrompt(input: Omit<GeminiRuleGenerationInput, 'apiKey
     `Existing User Labels (${userLabels.length}):`,
     userLabels.length > 0 ? userLabels.join(', ') : '(none)',
     '',
-    `Existing Filters (${filterDigest.length}):`,
+    `Existing Filter Rules (${filterDigest.length}, with resolved label names):`,
     filterDigest.length > 0 ? JSON.stringify(filterDigest) : '(none)',
     '',
     `Recent Emails to Analyze (${emailDigest.length}):`,
@@ -198,34 +228,44 @@ export async function generateLabelingRules(
     throw new Error('Gemini returned invalid JSON. Try again or switch models.');
   }
 
+  const existingLabelNameSet = new Set(
+    input.existingLabels
+      .filter((l) => l.type === 'user')
+      .map((l) => sanitizeLabelName(l.name).toLowerCase())
+  );
+
   const rules: ProposedLabelRule[] = (parsed.rules ?? [])
-    .map((r, idx): ProposedLabelRule => ({
-      id: `rule-${Date.now()}-${idx + 1}`,
-      title: (r.title || r.actions?.labelName || `Rule ${idx + 1}`).trim(),
-      reasoning: (r.reasoning || '').trim(),
-      confidence:
-        r.confidence === 'high' || r.confidence === 'medium' || r.confidence === 'low'
-          ? r.confidence
-          : 'medium',
-      criteria: {
-        from: r.criteria?.from?.trim() || undefined,
-        to: r.criteria?.to?.trim() || undefined,
-        subject: r.criteria?.subject?.trim() || undefined,
-        query: r.criteria?.query?.trim() || undefined,
-        negatedQuery: r.criteria?.negatedQuery?.trim() || undefined,
-        hasAttachment: Boolean(r.criteria?.hasAttachment),
-      },
-      actions: {
-        labelName: sanitizeLabelName(r.actions?.labelName || ''),
-        archive: Boolean(r.actions?.archive),
-        markRead: Boolean(r.actions?.markRead),
-        star: Boolean(r.actions?.star),
-        neverSpam: Boolean(r.actions?.neverSpam),
-      },
-      matchedSubjects: Array.isArray(r.matchedSubjects)
-        ? r.matchedSubjects.filter((s): s is string => typeof s === 'string').slice(0, 4)
-        : [],
-    }))
+    .map((r, idx): ProposedLabelRule => {
+      const labelName = sanitizeLabelName(r.actions?.labelName || '');
+      return {
+        id: `rule-${Date.now()}-${idx + 1}`,
+        title: (r.title || r.actions?.labelName || `Rule ${idx + 1}`).trim(),
+        reasoning: (r.reasoning || '').trim(),
+        confidence:
+          r.confidence === 'high' || r.confidence === 'medium' || r.confidence === 'low'
+            ? r.confidence
+            : 'medium',
+        criteria: {
+          from: r.criteria?.from?.trim() || undefined,
+          to: r.criteria?.to?.trim() || undefined,
+          subject: r.criteria?.subject?.trim() || undefined,
+          query: r.criteria?.query?.trim() || undefined,
+          negatedQuery: r.criteria?.negatedQuery?.trim() || undefined,
+          hasAttachment: Boolean(r.criteria?.hasAttachment),
+        },
+        actions: {
+          labelName,
+          archive: Boolean(r.actions?.archive),
+          markRead: Boolean(r.actions?.markRead),
+          star: Boolean(r.actions?.star),
+          neverSpam: Boolean(r.actions?.neverSpam),
+        },
+        matchedSubjects: Array.isArray(r.matchedSubjects)
+          ? r.matchedSubjects.filter((s): s is string => typeof s === 'string').slice(0, 4)
+          : [],
+        reusesExistingLabel: existingLabelNameSet.has(labelName.toLowerCase()),
+      };
+    })
     .filter(isValidRule);
 
   return {
