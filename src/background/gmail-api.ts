@@ -31,11 +31,12 @@ interface RawGmailMessage {
 export class GmailApiClient {
   constructor(
     private readonly accessToken: string,
-    private readonly fetchFn: typeof fetch = fetch
+    private readonly fetchFn: typeof fetch = (input, init) => globalThis.fetch(input, init)
   ) {}
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const res = await this.fetchFn(`${GMAIL_API_BASE}${path}`, {
+    const doFetch = this.fetchFn;
+    const res = await doFetch(`${GMAIL_API_BASE}${path}`, {
       ...init,
       headers: {
         Authorization: `Bearer ${this.accessToken}`,

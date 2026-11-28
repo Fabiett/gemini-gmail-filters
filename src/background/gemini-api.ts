@@ -138,7 +138,7 @@ export function buildGeminiPrompt(input: Omit<GeminiRuleGenerationInput, 'apiKey
 
 export async function generateLabelingRules(
   input: GeminiRuleGenerationInput,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
 ): Promise<GeminiRuleGenerationOutput> {
   if (!input.apiKey.trim()) {
     throw new Error('Please configure your Gemini API key in Settings first.');
