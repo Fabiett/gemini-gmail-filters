@@ -196,6 +196,15 @@ export const PANEL_STYLES = `
 }
 
 /* Body */
+.ggf-toast-wrap {
+  padding: 10px 16px 0;
+  background: var(--ggf-bg);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .ggf-body {
   flex: 1;
   overflow-y: auto;

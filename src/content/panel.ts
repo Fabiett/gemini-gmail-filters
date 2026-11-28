@@ -374,28 +374,39 @@ export class GmailFilterPanel {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  private render(): void {
+  private render(resetScroll = false): void {
+    const prevScrollTop = resetScroll
+      ? 0
+      : (this.root.querySelector<HTMLElement>('.ggf-body')?.scrollTop ?? 0);
+
     this.root.textContent = '';
     this.root.appendChild(this.renderHeader());
 
+    if (this.errorBanner || this.successBanner) {
+      const toastWrap = this.doc.createElement('div');
+      toastWrap.className = 'ggf-toast-wrap';
+
+      if (this.errorBanner) {
+        const b = this.doc.createElement('div');
+        b.className = 'ggf-banner ggf-banner-error';
+        b.setAttribute('role', 'alert');
+        b.textContent = this.errorBanner;
+        toastWrap.appendChild(b);
+      }
+
+      if (this.successBanner) {
+        const b = this.doc.createElement('div');
+        b.className = 'ggf-banner ggf-banner-success';
+        b.setAttribute('role', 'status');
+        b.textContent = this.successBanner;
+        toastWrap.appendChild(b);
+      }
+
+      this.root.appendChild(toastWrap);
+    }
+
     const body = this.doc.createElement('div');
     body.className = 'ggf-body';
-
-    if (this.errorBanner) {
-      const b = this.doc.createElement('div');
-      b.className = 'ggf-banner ggf-banner-error';
-      b.setAttribute('role', 'alert');
-      b.textContent = this.errorBanner;
-      body.appendChild(b);
-    }
-
-    if (this.successBanner) {
-      const b = this.doc.createElement('div');
-      b.className = 'ggf-banner ggf-banner-success';
-      b.setAttribute('role', 'status');
-      b.textContent = this.successBanner;
-      body.appendChild(b);
-    }
 
     if (this.activeView === 'settings') {
       body.appendChild(this.renderSettingsView());
@@ -407,6 +418,10 @@ export class GmailFilterPanel {
 
     if (this.activeView === 'analyze' && this.analysis && this.analysis.rules.length > 0) {
       this.root.appendChild(this.renderFooter());
+    }
+
+    if (prevScrollTop > 0) {
+      body.scrollTop = prevScrollTop;
     }
   }
 
