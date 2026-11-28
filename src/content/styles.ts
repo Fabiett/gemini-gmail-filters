@@ -87,6 +87,7 @@ export const PANEL_STYLES = `
 
 /* Header */
 .ggf-header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -94,6 +95,37 @@ export const PANEL_STYLES = `
   border-bottom: 1px solid var(--ggf-border);
   background: var(--ggf-bg);
   flex-shrink: 0;
+}
+
+/* Gmail Material 3 indeterminate linear progress bar */
+.ggf-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 3px;
+  background: var(--ggf-tonal-bg);
+  overflow: hidden;
+}
+
+.ggf-progress-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent 0%, var(--ggf-primary) 30%, #8ab4f8 70%, transparent 100%);
+  border-radius: 3px;
+  animation: ggf-indeterminate 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes ggf-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
 }
 
 .ggf-header-left {
@@ -487,19 +519,68 @@ export const PANEL_STYLES = `
   flex-shrink: 0;
 }
 
-.ggf-spinner {
-  width: 14px;
-  height: 14px;
-  border: 2px solid currentColor;
-  border-top-color: transparent;
-  border-radius: 50%;
-  display: inline-block;
-  animation: ggf-spin 0.7s linear infinite;
+/* Gemini Sparkle Pulse (replaces generic spinner) */
+.ggf-sparkle-loading {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  animation: ggf-sparkle-pulse 1.5s ease-in-out infinite;
 }
 
-@keyframes ggf-spin {
-  to {
-    transform: rotate(360deg);
+@keyframes ggf-sparkle-pulse {
+  0%, 100% {
+    transform: scale(0.88);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+}
+
+/* Gmail M3 Shimmer Skeleton Loader */
+.ggf-skeleton-card {
+  background: var(--ggf-bg);
+  border: 1px solid var(--ggf-border);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ggf-skeleton-line {
+  height: 11px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--ggf-surface) 0%,
+    var(--ggf-tonal-bg) 50%,
+    var(--ggf-surface) 100%
+  );
+  background-size: 200% 100%;
+  animation: ggf-shimmer 1.6s ease-in-out infinite;
+}
+
+.ggf-skeleton-line.ggf-sk-title {
+  height: 14px;
+  width: 55%;
+}
+
+.ggf-skeleton-line.ggf-sk-med {
+  width: 85%;
+}
+
+.ggf-skeleton-line.ggf-sk-short {
+  width: 40%;
+}
+
+@keyframes ggf-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
   }
 }
 

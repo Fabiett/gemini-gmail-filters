@@ -388,6 +388,18 @@ export class GmailFilterPanel {
 
     actions.append(settingsBtn, closeBtn);
     header.append(left, actions);
+
+    if (this.loading || this.applyingRuleId) {
+      const track = this.doc.createElement('div');
+      track.className = 'ggf-progress-track';
+      track.setAttribute('role', 'progressbar');
+      track.setAttribute('aria-label', 'Loading');
+      const bar = this.doc.createElement('div');
+      bar.className = 'ggf-progress-bar';
+      track.appendChild(bar);
+      header.appendChild(track);
+    }
+
     return header;
   }
 
@@ -488,9 +500,11 @@ export class GmailFilterPanel {
     analyzeBtn.dataset.testid = 'analyze-btn';
     analyzeBtn.disabled = this.loading;
     if (this.loading) {
-      const spinner = this.doc.createElement('span');
-      spinner.className = 'ggf-spinner';
-      analyzeBtn.appendChild(spinner);
+      const sparkle = createSparkleLogo();
+      sparkle.setAttribute('class', 'ggf-sparkle-loading');
+      const path = sparkle.querySelector('path');
+      if (path) path.setAttribute('fill', 'currentColor');
+      analyzeBtn.appendChild(sparkle);
       analyzeBtn.appendChild(this.doc.createTextNode(this.loadingMessage || 'Analyzing...'));
     } else {
       analyzeBtn.textContent = `Analyze up to ${this.settings.maxEmailsToAnalyze} emails`;
@@ -499,6 +513,21 @@ export class GmailFilterPanel {
 
     controls.append(scopeField, instrField, retroLabel, analyzeBtn);
     frag.appendChild(controls);
+
+    if (this.loading && !this.analysis) {
+      for (let i = 0; i < 3; i++) {
+        const sk = this.doc.createElement('div');
+        sk.className = 'ggf-skeleton-card';
+        const l1 = this.doc.createElement('div');
+        l1.className = 'ggf-skeleton-line ggf-sk-title';
+        const l2 = this.doc.createElement('div');
+        l2.className = 'ggf-skeleton-line ggf-sk-med';
+        const l3 = this.doc.createElement('div');
+        l3.className = 'ggf-skeleton-line ggf-sk-short';
+        sk.append(l1, l2, l3);
+        frag.appendChild(sk);
+      }
+    }
 
     if (this.analysis) {
       const summaryBanner = this.doc.createElement('div');
