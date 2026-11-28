@@ -73,8 +73,8 @@ export class GmailApiClient {
   }
 
   async listLabels(): Promise<GmailLabel[]> {
-    const res = await this.request<{ labels?: GmailLabel[] }>('/labels');
-    return res.labels ?? [];
+    const res = await this.request<{ labels?: GmailLabel[] } | undefined>('/labels');
+    return res?.labels ?? [];
   }
 
   async createLabel(name: string): Promise<GmailLabel> {
@@ -104,8 +104,8 @@ export class GmailApiClient {
   }
 
   async listFilters(): Promise<GmailFilter[]> {
-    const res = await this.request<{ filter?: GmailFilter[] }>('/settings/filters');
-    return res.filter ?? [];
+    const res = await this.request<{ filter?: GmailFilter[] } | undefined>('/settings/filters');
+    return res?.filter ?? [];
   }
 
   async listRecentMessages(maxResults: number, query?: string): Promise<EmailSummary[]> {
@@ -116,10 +116,10 @@ export class GmailApiClient {
       params.set('q', query.trim());
     }
 
-    const listRes = await this.request<{ messages?: Array<{ id: string; threadId: string }> }>(
+    const listRes = await this.request<{ messages?: Array<{ id: string; threadId: string }> } | undefined>(
       `/messages?${params.toString()}`
     );
-    const ids = (listRes.messages ?? []).map((m) => m.id);
+    const ids = (listRes?.messages ?? []).map((m) => m.id);
     if (ids.length === 0) return [];
 
     const results: EmailSummary[] = [];
@@ -163,10 +163,10 @@ export class GmailApiClient {
       maxResults: String(maxMessages),
       q: query,
     });
-    const listRes = await this.request<{ messages?: Array<{ id: string }> }>(
+    const listRes = await this.request<{ messages?: Array<{ id: string }> } | undefined>(
       `/messages?${params.toString()}`
     );
-    const ids = (listRes.messages ?? []).map((m) => m.id);
+    const ids = (listRes?.messages ?? []).map((m) => m.id);
     if (ids.length === 0) return 0;
 
     const action = buildFilterAction(rule, labelId);
