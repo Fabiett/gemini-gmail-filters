@@ -1,0 +1,148 @@
+export interface ExtensionSettings {
+  geminiApiKey: string;
+  geminiModel: string;
+  googleClientId: string;
+  maxEmailsToAnalyze: number;
+  customInstructions: string;
+}
+
+export const DEFAULT_SETTINGS: ExtensionSettings = {
+  geminiApiKey: '',
+  geminiModel: 'gemini-2.5-flash',
+  googleClientId: '',
+  maxEmailsToAnalyze: 40,
+  customInstructions: '',
+};
+
+export interface OAuthTokenData {
+  accessToken: string;
+  expiresAt: number; // epoch ms
+  email?: string;
+}
+
+export interface GmailLabel {
+  id: string;
+  name: string;
+  type: 'system' | 'user' | string;
+}
+
+export interface GmailFilterCriteria {
+  from?: string;
+  to?: string;
+  subject?: string;
+  query?: string;
+  negatedQuery?: string;
+  hasAttachment?: boolean;
+}
+
+export interface GmailFilterAction {
+  addLabelIds?: string[];
+  removeLabelIds?: string[];
+  forward?: string;
+}
+
+export interface GmailFilter {
+  id: string;
+  criteria: GmailFilterCriteria;
+  action: GmailFilterAction;
+}
+
+export interface EmailSummary {
+  id: string;
+  threadId: string;
+  from: string;
+  to: string;
+  subject: string;
+  date: string;
+  snippet: string;
+  listId?: string;
+  labelIds: string[];
+  hasAttachment: boolean;
+}
+
+export interface RuleCriteria {
+  from?: string;
+  to?: string;
+  subject?: string;
+  query?: string;
+  negatedQuery?: string;
+  hasAttachment?: boolean;
+}
+
+export interface RuleActions {
+  labelName: string;
+  archive: boolean;
+  markRead: boolean;
+  star: boolean;
+  neverSpam: boolean;
+}
+
+export interface ProposedLabelRule {
+  id: string;
+  title: string;
+  reasoning: string;
+  confidence: 'high' | 'medium' | 'low';
+  criteria: RuleCriteria;
+  actions: RuleActions;
+  matchedSubjects: string[];
+  applied?: boolean;
+  appliedFilterId?: string;
+  retroactiveCount?: number;
+}
+
+export interface AnalysisResult {
+  analyzedCount: number;
+  existingLabelCount: number;
+  existingFilterCount: number;
+  rules: ProposedLabelRule[];
+  summary: string;
+}
+
+export interface ApplyRuleResult {
+  ruleId: string;
+  labelId: string;
+  labelName: string;
+  labelCreated: boolean;
+  filterId: string;
+  retroactiveModifiedCount: number;
+}
+
+export interface AuthStatus {
+  signedIn: boolean;
+  email?: string;
+  expiresAt?: number;
+  redirectUri: string;
+  hasClientId: boolean;
+  hasGeminiKey: boolean;
+}
+
+export type ExtensionMessage =
+  | { type: 'GET_SETTINGS' }
+  | { type: 'SAVE_SETTINGS'; settings: Partial<ExtensionSettings> }
+  | { type: 'GET_AUTH_STATUS' }
+  | { type: 'SIGN_IN' }
+  | { type: 'SIGN_OUT' }
+  | {
+      type: 'ANALYZE_EMAILS';
+      options?: {
+        query?: string;
+        maxEmails?: number;
+        customInstructions?: string;
+      };
+    }
+  | {
+      type: 'APPLY_RULE';
+      rule: ProposedLabelRule;
+      applyRetroactively?: boolean;
+    }
+  | {
+      type: 'APPLY_RULES_BATCH';
+      rules: ProposedLabelRule[];
+      applyRetroactively?: boolean;
+    };
+
+export interface ExtensionResponse<T = unknown> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+}

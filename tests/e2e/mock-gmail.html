@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en" data-ggf-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <title>Inbox - Gmail (Test Fixture)</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: "Google Sans", Roboto, Arial, sans-serif;
+        background: #f6f8fc;
+        color: #1f1f1f;
+      }
+      html[data-ggf-theme="dark"] body {
+        background: #111111;
+        color: #e3e3e3;
+      }
+      header[role="banner"] {
+        height: 64px;
+        padding: 0 16px;
+        background: #f6f8fc;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid #e0e2e0;
+      }
+      html[data-ggf-theme="dark"] header[role="banner"] {
+        background: #131314;
+        border-bottom-color: #3c4043;
+      }
+      .gmail-search {
+        flex: 1;
+        max-width: 540px;
+        height: 44px;
+        border-radius: 24px;
+        background: #eaf1fb;
+        display: flex;
+        align-items: center;
+        padding: 0 18px;
+        color: #5f6368;
+        font-size: 14px;
+      }
+      html[data-ggf-theme="dark"] .gmail-search {
+        background: #282a2c;
+        color: #9aa0a6;
+      }
+      .gmail-utility {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      div[role="main"] {
+        margin: 12px 16px;
+        background: #ffffff;
+        border-radius: 16px;
+        min-height: 520px;
+        padding: 16px;
+      }
+      html[data-ggf-theme="dark"] div[role="main"] {
+        background: #1e1f20;
+      }
+      .mail-row {
+        padding: 10px 12px;
+        border-bottom: 1px solid #eceff1;
+        display: flex;
+        justify-content: space-between;
+        font-size: 13px;
+      }
+      html[data-ggf-theme="dark"] .mail-row {
+        border-bottom-color: #3c4043;
+      }
+    </style>
+  </head>
+  <body>
+    <header role="banner">
+      <div style="font-weight: 600; font-size: 18px;">Gmail</div>
+      <div class="gmail-search">Search mail</div>
+      <div class="gmail-utility" data-ggf-mount="true">
+        <button id="toggle-theme-btn" type="button">Toggle Theme</button>
+      </div>
+    </header>
+    <div role="main">
+      <div class="mail-row">
+        <strong>notifications@github.com</strong>
+        <span>[acme/web] Fix OAuth callback handling (#84)</span>
+      </div>
+      <div class="mail-row">
+        <strong>receipts@stripe.com</strong>
+        <span>Your receipt from CloudHost #2026-11</span>
+      </div>
+      <div class="mail-row">
+        <strong>digest@news.ycombinator.com</strong>
+        <span>Weekly Hacker News Digest</span>
+      </div>
+    </div>
+    <script>
+      document.getElementById('toggle-theme-btn').addEventListener('click', () => {
+        const cur = document.documentElement.getAttribute('data-ggf-theme');
+        document.documentElement.setAttribute('data-ggf-theme', cur === 'dark' ? 'light' : 'dark');
+      });
+    </script>
+  </body>
+</html>

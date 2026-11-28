@@ -1,0 +1,809 @@
+import { RuntimeLike, sendExtensionMessage } from '../shared/messaging';
+import { buildGmailSearchQuery, exportRulesToGmailXml } from '../shared/rule-utils';
+import {
+  AnalysisResult,
+  ApplyRuleResult,
+  AuthStatus,
+  DEFAULT_SETTINGS,
+  ExtensionSettings,
+  ProposedLabelRule,
+} from '../shared/types';
+import { PANEL_STYLES } from './styles';
+import { detectGmailTheme, GmailTheme } from './theme';
+
+type ActiveView = 'analyze' | 'settings';
+
+export interface PanelOptions {
+  runtime?: RuntimeLike;
+  onPreviewSearch?: (query: string) => void;
+  doc?: Document;
+}
+
+function createSvgIcon(pathD: string, size = 18, viewBox = '0 0 24 24'): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', viewBox);
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'currentColor');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', pathD);
+  svg.appendChild(path);
+  return svg;
+}
+
+function createSparkleLogo(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'ggf-logo');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute(
+    'd',
+    'M12 2C13.2 7.4 16.6 10.8 22 12C16.6 13.2 13.2 16.6 12 22C10.8 16.6 7.4 13.2 2 12C7.4 10.8 10.8 7.4 12 2Z'
+  );
+  path.setAttribute('fill', 'var(--ggf-primary)');
+  svg.appendChild(path);
+  return svg;
+}
+
+export class GmailFilterPanel {
+  private readonly doc: Document;
+  private readonly runtime?: RuntimeLike;
+  private readonly onPreviewSearch: (query: string) => void;
+  private host: HTMLDivElement;
+  private shadow: ShadowRoot;
+  private root: HTMLDivElement;
+
+  private isOpen = false;
+  private activeView: ActiveView = 'analyze';
+  private theme: GmailTheme = 'light';
+  private settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+  private authStatus: AuthStatus = {
+    signedIn: false,
+    redirectUri: '',
+    hasClientId: false,
+    hasGeminiKey: false,
+  };
+
+  private searchScope = 'in:inbox';
+  private applyRetroactively = true;
+  private loading = false;
+  private loadingMessage = '';
+  private applyingRuleId: string | null = null;
+  private errorBanner: string | null = null;
+  private successBanner: string | null = null;
+  private analysis: AnalysisResult | null = null;
+
+  constructor(options: PanelOptions = {}) {
+    this.doc = options.doc ?? document;
+    this.runtime = options.runtime;
+    this.onPreviewSearch =
+      options.onPreviewSearch ??
+      ((query: string) => {
+        if (this.doc.defaultView) {
+          this.doc.defaultView.location.hash = `#search/${encodeURIComponent(query)}`;
+        }
+      });
+
+    this.host = this.doc.createElement('div');
+    this.host.id = 'ggf-panel-host';
+    this.shadow = this.host.attachShadow({ mode: 'open' });
+
+    const style = this.doc.createElement('style');
+    style.textContent = PANEL_STYLES;
+    this.shadow.appendChild(style);
+
+    this.root = this.doc.createElement('div');
+    this.root.className = 'ggf-root ggf-hidden';
+    this.root.setAttribute('role', 'complementary');
+    this.root.setAttribute('aria-label', 'Gemini Label Rules');
+    this.shadow.appendChild(this.root);
+
+    this.doc.body.appendChild(this.host);
+    this.syncTheme();
+    this.render();
+  }
+
+  public getShadowRoot(): ShadowRoot {
+    return this.shadow;
+  }
+
+  public syncTheme(): void {
+    this.theme = detectGmailTheme(this.doc);
+    this.root.setAttribute('data-theme', this.theme);
+  }
+
+  public async open(): Promise<void> {
+    this.isOpen = true;
+    this.syncTheme();
+    this.root.classList.remove('ggf-hidden');
+    await this.refreshState();
+  }
+
+  public close(): void {
+    this.isOpen = false;
+    this.root.classList.add('ggf-hidden');
+  }
+
+  public async toggle(): Promise<void> {
+    if (this.isOpen) {
+      this.close();
+    } else {
+      await this.open();
+    }
+  }
+
+  public destroy(): void {
+    this.host.remove();
+  }
+
+  private async callBg<T>(msg: Parameters<typeof sendExtensionMessage>[0]): Promise<T> {
+    return sendExtensionMessage<T>(msg, this.runtime);
+  }
+
+  public async refreshState(): Promise<void> {
+    try {
+      const [settings, auth] = await Promise.all([
+        this.callBg<ExtensionSettings>({ type: 'GET_SETTINGS' }),
+        this.callBg<AuthStatus>({ type: 'GET_AUTH_STATUS' }),
+      ]);
+      this.settings = settings;
+      this.authStatus = auth;
+      if (!auth.hasClientId || !auth.hasGeminiKey) {
+        this.activeView = 'settings';
+      }
+      this.errorBanner = null;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    }
+    this.render();
+  }
+
+  private async handleSignIn(): Promise<void> {
+    this.loading = true;
+    this.loadingMessage = 'Signing in to Google...';
+    this.errorBanner = null;
+    this.successBanner = null;
+    this.render();
+
+    try {
+      this.authStatus = await this.callBg<AuthStatus>({ type: 'SIGN_IN' });
+      this.successBanner = `Connected as ${this.authStatus.email || 'Gmail account'}.`;
+      if (this.authStatus.hasGeminiKey) {
+        this.activeView = 'analyze';
+      }
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.loading = false;
+      this.loadingMessage = '';
+      this.render();
+    }
+  }
+
+  private async handleSignOut(): Promise<void> {
+    this.errorBanner = null;
+    this.successBanner = null;
+    try {
+      this.authStatus = await this.callBg<AuthStatus>({ type: 'SIGN_OUT' });
+      this.successBanner = 'Disconnected Gmail account.';
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    }
+    this.render();
+  }
+
+  private async handleAnalyze(): Promise<void> {
+    this.loading = true;
+    this.loadingMessage = 'Reading emails & asking Gemini for labeling rules...';
+    this.errorBanner = null;
+    this.successBanner = null;
+    this.render();
+
+    try {
+      this.analysis = await this.callBg<AnalysisResult>({
+        type: 'ANALYZE_EMAILS',
+        options: {
+          query: this.searchScope,
+          maxEmails: this.settings.maxEmailsToAnalyze,
+          customInstructions: this.settings.customInstructions,
+        },
+      });
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.loading = false;
+      this.loadingMessage = '';
+      this.render();
+    }
+  }
+
+  private async handleApplyRule(rule: ProposedLabelRule): Promise<void> {
+    this.applyingRuleId = rule.id;
+    this.errorBanner = null;
+    this.successBanner = null;
+    this.render();
+
+    try {
+      const result = await this.callBg<ApplyRuleResult>({
+        type: 'APPLY_RULE',
+        rule,
+        applyRetroactively: this.applyRetroactively,
+      });
+      rule.applied = true;
+      rule.appliedFilterId = result.filterId;
+      rule.retroactiveCount = result.retroactiveModifiedCount;
+      const retroMsg =
+        result.retroactiveModifiedCount > 0
+          ? ` and labeled ${result.retroactiveModifiedCount} existing email(s)`
+          : '';
+      this.successBanner = `Created filter for "${result.labelName}"${retroMsg}.`;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.applyingRuleId = null;
+      this.render();
+    }
+  }
+
+  private async handleApplyAll(): Promise<void> {
+    if (!this.analysis) return;
+    const pending = this.analysis.rules.filter((r) => !r.applied);
+    if (pending.length === 0) return;
+
+    this.loading = true;
+    this.loadingMessage = `Applying ${pending.length} rule(s) to Gmail...`;
+    this.errorBanner = null;
+    this.successBanner = null;
+    this.render();
+
+    try {
+      const results = await this.callBg<ApplyRuleResult[]>({
+        type: 'APPLY_RULES_BATCH',
+        rules: pending,
+        applyRetroactively: this.applyRetroactively,
+      });
+      for (const res of results) {
+        const match = this.analysis.rules.find((r) => r.id === res.ruleId);
+        if (match) {
+          match.applied = true;
+          match.appliedFilterId = res.filterId;
+          match.retroactiveCount = res.retroactiveModifiedCount;
+        }
+      }
+      this.successBanner = `Applied ${results.length} Gmail filter rule(s).`;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.loading = false;
+      this.loadingMessage = '';
+      this.render();
+    }
+  }
+
+  private handleExportXml(): void {
+    if (!this.analysis || this.analysis.rules.length === 0) return;
+    const xml = exportRulesToGmailXml(this.analysis.rules);
+    const blob = new Blob([xml], { type: 'application/xml' });
+    const url = URL.createObjectURL(blob);
+    const a = this.doc.createElement('a');
+    a.href = url;
+    a.download = 'mailFilters.xml';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  private render(): void {
+    this.root.textContent = '';
+    this.root.appendChild(this.renderHeader());
+
+    const body = this.doc.createElement('div');
+    body.className = 'ggf-body';
+
+    if (this.errorBanner) {
+      const b = this.doc.createElement('div');
+      b.className = 'ggf-banner ggf-banner-error';
+      b.setAttribute('role', 'alert');
+      b.textContent = this.errorBanner;
+      body.appendChild(b);
+    }
+
+    if (this.successBanner) {
+      const b = this.doc.createElement('div');
+      b.className = 'ggf-banner ggf-banner-success';
+      b.setAttribute('role', 'status');
+      b.textContent = this.successBanner;
+      body.appendChild(b);
+    }
+
+    if (this.activeView === 'settings') {
+      body.appendChild(this.renderSettingsView());
+    } else {
+      body.appendChild(this.renderAnalyzeView());
+    }
+
+    this.root.appendChild(body);
+
+    if (this.activeView === 'analyze' && this.analysis && this.analysis.rules.length > 0) {
+      this.root.appendChild(this.renderFooter());
+    }
+  }
+
+  private renderHeader(): HTMLElement {
+    const header = this.doc.createElement('div');
+    header.className = 'ggf-header';
+
+    const left = this.doc.createElement('div');
+    left.className = 'ggf-header-left';
+    left.appendChild(createSparkleLogo());
+
+    const titleGroup = this.doc.createElement('div');
+    titleGroup.className = 'ggf-title-group';
+    const title = this.doc.createElement('h2');
+    title.className = 'ggf-title';
+    title.textContent = this.activeView === 'settings' ? 'Filter Settings' : 'Gemini Label Rules';
+    const subtitle = this.doc.createElement('span');
+    subtitle.className = 'ggf-subtitle';
+    subtitle.textContent = this.authStatus.signedIn
+      ? this.authStatus.email || 'Gmail connected'
+      : 'Gmail API not connected';
+    titleGroup.append(title, subtitle);
+    left.appendChild(titleGroup);
+
+    const actions = this.doc.createElement('div');
+    actions.className = 'ggf-header-actions';
+
+    const settingsBtn = this.doc.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.className = 'ggf-icon-btn';
+    settingsBtn.title = 'Settings';
+    settingsBtn.setAttribute('aria-label', 'Settings');
+    settingsBtn.setAttribute('aria-pressed', String(this.activeView === 'settings'));
+    settingsBtn.appendChild(
+      createSvgIcon(
+        'M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.26.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z'
+      )
+    );
+    settingsBtn.addEventListener('click', () => {
+      this.activeView = this.activeView === 'settings' ? 'analyze' : 'settings';
+      this.errorBanner = null;
+      this.successBanner = null;
+      this.render();
+    });
+
+    const closeBtn = this.doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ggf-icon-btn';
+    closeBtn.title = 'Close';
+    closeBtn.setAttribute('aria-label', 'Close panel');
+    closeBtn.appendChild(
+      createSvgIcon(
+        'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z'
+      )
+    );
+    closeBtn.addEventListener('click', () => this.close());
+
+    actions.append(settingsBtn, closeBtn);
+    header.append(left, actions);
+    return header;
+  }
+
+  private renderAnalyzeView(): HTMLElement {
+    const frag = this.doc.createElement('div');
+    frag.style.display = 'flex';
+    frag.style.flexDirection = 'column';
+    frag.style.gap = '12px';
+
+    if (!this.authStatus.signedIn) {
+      const setupCard = this.doc.createElement('div');
+      setupCard.className = 'ggf-card';
+
+      const msg = this.doc.createElement('p');
+      msg.className = 'ggf-reasoning';
+      msg.textContent = this.authStatus.hasClientId
+        ? 'Connect your Gmail account with OAuth2 so Gemini can inspect your recent emails, existing labels, and create filters directly.'
+        : 'Add your Google OAuth Client ID and Gemini API key in Settings to get started.';
+
+      const btnRow = this.doc.createElement('div');
+      btnRow.className = 'ggf-row';
+
+      if (this.authStatus.hasClientId) {
+        const signInBtn = this.doc.createElement('button');
+        signInBtn.type = 'button';
+        signInBtn.className = 'ggf-btn ggf-btn-primary';
+        signInBtn.disabled = this.loading;
+        signInBtn.textContent = this.loading ? 'Connecting...' : 'Connect Gmail';
+        signInBtn.addEventListener('click', () => void this.handleSignIn());
+        btnRow.appendChild(signInBtn);
+      }
+
+      const openSettingsBtn = this.doc.createElement('button');
+      openSettingsBtn.type = 'button';
+      openSettingsBtn.className = 'ggf-btn ggf-btn-outlined';
+      openSettingsBtn.textContent = 'Open Settings';
+      openSettingsBtn.addEventListener('click', () => {
+        this.activeView = 'settings';
+        this.render();
+      });
+      btnRow.appendChild(openSettingsBtn);
+
+      setupCard.append(msg, btnRow);
+      frag.appendChild(setupCard);
+      return frag;
+    }
+
+    // Controls card
+    const controls = this.doc.createElement('div');
+    controls.className = 'ggf-card';
+
+    const scopeField = this.doc.createElement('div');
+    scopeField.className = 'ggf-field';
+    const scopeLabel = this.doc.createElement('label');
+    scopeLabel.textContent = 'Email scope (Gmail search query)';
+    scopeLabel.setAttribute('for', 'ggf-scope-input');
+    const scopeInput = this.doc.createElement('input');
+    scopeInput.id = 'ggf-scope-input';
+    scopeInput.type = 'text';
+    scopeInput.className = 'ggf-input';
+    scopeInput.value = this.searchScope;
+    scopeInput.placeholder = 'e.g. in:inbox newer_than:30d';
+    scopeInput.addEventListener('input', () => {
+      this.searchScope = scopeInput.value;
+    });
+    scopeField.append(scopeLabel, scopeInput);
+
+    const instrField = this.doc.createElement('div');
+    instrField.className = 'ggf-field';
+    const instrLabel = this.doc.createElement('label');
+    instrLabel.textContent = 'Organization instructions (optional)';
+    instrLabel.setAttribute('for', 'ggf-instr-input');
+    const instrInput = this.doc.createElement('textarea');
+    instrInput.id = 'ggf-instr-input';
+    instrInput.className = 'ggf-textarea';
+    instrInput.value = this.settings.customInstructions;
+    instrInput.placeholder = 'e.g. Group invoices under Finance/Receipts and archive newsletters';
+    instrInput.addEventListener('input', () => {
+      this.settings.customInstructions = instrInput.value;
+    });
+    instrField.append(instrLabel, instrInput);
+
+    const retroLabel = this.doc.createElement('label');
+    retroLabel.className = 'ggf-checkbox-label';
+    const retroCheck = this.doc.createElement('input');
+    retroCheck.type = 'checkbox';
+    retroCheck.checked = this.applyRetroactively;
+    retroCheck.addEventListener('change', () => {
+      this.applyRetroactively = retroCheck.checked;
+    });
+    const retroSpan = this.doc.createElement('span');
+    retroSpan.textContent = 'Also apply rules to existing matching emails';
+    retroLabel.append(retroCheck, retroSpan);
+
+    const analyzeBtn = this.doc.createElement('button');
+    analyzeBtn.type = 'button';
+    analyzeBtn.className = 'ggf-btn ggf-btn-primary';
+    analyzeBtn.dataset.testid = 'analyze-btn';
+    analyzeBtn.disabled = this.loading;
+    if (this.loading) {
+      const spinner = this.doc.createElement('span');
+      spinner.className = 'ggf-spinner';
+      analyzeBtn.appendChild(spinner);
+      analyzeBtn.appendChild(this.doc.createTextNode(this.loadingMessage || 'Analyzing...'));
+    } else {
+      analyzeBtn.textContent = `Analyze up to ${this.settings.maxEmailsToAnalyze} emails`;
+    }
+    analyzeBtn.addEventListener('click', () => void this.handleAnalyze());
+
+    controls.append(scopeField, instrField, retroLabel, analyzeBtn);
+    frag.appendChild(controls);
+
+    if (this.analysis) {
+      const summaryBanner = this.doc.createElement('div');
+      summaryBanner.className = 'ggf-banner ggf-banner-info';
+      summaryBanner.textContent = `${this.analysis.summary} (Analyzed ${this.analysis.analyzedCount} emails, ${this.analysis.existingLabelCount} labels, ${this.analysis.existingFilterCount} filters)`;
+      frag.appendChild(summaryBanner);
+
+      if (this.analysis.rules.length === 0) {
+        const empty = this.doc.createElement('p');
+        empty.className = 'ggf-help-text';
+        empty.textContent = 'No new rules were suggested for this scope.';
+        frag.appendChild(empty);
+      } else {
+        for (const rule of this.analysis.rules) {
+          frag.appendChild(this.renderRuleCard(rule));
+        }
+      }
+    }
+
+    return frag;
+  }
+
+  private renderRuleCard(rule: ProposedLabelRule): HTMLElement {
+    const card = this.doc.createElement('div');
+    card.className = `ggf-rule-card${rule.applied ? ' ggf-rule-applied' : ''}`;
+    card.dataset.testid = `rule-card-${rule.id}`;
+
+    const header = this.doc.createElement('div');
+    header.className = 'ggf-rule-header';
+    const title = this.doc.createElement('h3');
+    title.className = 'ggf-rule-title';
+    title.textContent = rule.title;
+
+    const badge = this.doc.createElement('span');
+    badge.className = `ggf-badge ggf-badge-${rule.confidence}`;
+    badge.textContent = rule.applied ? 'Applied' : `${rule.confidence} match`;
+    header.append(title, badge);
+
+    const reasoning = this.doc.createElement('p');
+    reasoning.className = 'ggf-reasoning';
+    reasoning.textContent = rule.reasoning;
+
+    // Criteria chips
+    const chips = this.doc.createElement('div');
+    chips.className = 'ggf-chips';
+    const addChip = (prefix: string, value?: string) => {
+      if (!value) return;
+      const chip = this.doc.createElement('span');
+      chip.className = 'ggf-chip';
+      chip.textContent = `${prefix}:${value}`;
+      chips.appendChild(chip);
+    };
+    addChip('from', rule.criteria.from);
+    addChip('to', rule.criteria.to);
+    addChip('subject', rule.criteria.subject);
+    if (rule.criteria.query) {
+      const chip = this.doc.createElement('span');
+      chip.className = 'ggf-chip';
+      chip.textContent = rule.criteria.query;
+      chips.appendChild(chip);
+    }
+    if (rule.criteria.hasAttachment) {
+      const chip = this.doc.createElement('span');
+      chip.className = 'ggf-chip';
+      chip.textContent = 'has:attachment';
+      chips.appendChild(chip);
+    }
+
+    // Editable label name
+    const labelRow = this.doc.createElement('div');
+    labelRow.className = 'ggf-label-input-row';
+    const labelCaption = this.doc.createElement('span');
+    labelCaption.className = 'ggf-help-text';
+    labelCaption.textContent = 'Label:';
+    const labelInput = this.doc.createElement('input');
+    labelInput.type = 'text';
+    labelInput.className = 'ggf-input';
+    labelInput.value = rule.actions.labelName;
+    labelInput.disabled = Boolean(rule.applied);
+    labelInput.setAttribute('aria-label', `Label name for ${rule.title}`);
+    labelInput.addEventListener('input', () => {
+      rule.actions.labelName = labelInput.value;
+    });
+    labelRow.append(labelCaption, labelInput);
+
+    // Action toggles
+    const toggles = this.doc.createElement('div');
+    toggles.className = 'ggf-toggles';
+    const addToggle = (text: string, key: 'archive' | 'markRead' | 'star' | 'neverSpam') => {
+      const lbl = this.doc.createElement('label');
+      lbl.className = 'ggf-checkbox-label';
+      const cb = this.doc.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = rule.actions[key];
+      cb.disabled = Boolean(rule.applied);
+      cb.addEventListener('change', () => {
+        rule.actions[key] = cb.checked;
+      });
+      lbl.append(cb, this.doc.createTextNode(text));
+      toggles.appendChild(lbl);
+    };
+    addToggle('Skip Inbox', 'archive');
+    addToggle('Mark read', 'markRead');
+    addToggle('Star', 'star');
+    addToggle('Never spam', 'neverSpam');
+
+    card.append(header, reasoning, chips, labelRow, toggles);
+
+    if (rule.matchedSubjects.length > 0) {
+      const ul = this.doc.createElement('ul');
+      ul.className = 'ggf-subjects';
+      for (const subj of rule.matchedSubjects) {
+        const li = this.doc.createElement('li');
+        li.textContent = subj;
+        ul.appendChild(li);
+      }
+      card.appendChild(ul);
+    }
+
+    const actions = this.doc.createElement('div');
+    actions.className = 'ggf-rule-actions';
+
+    const previewBtn = this.doc.createElement('button');
+    previewBtn.type = 'button';
+    previewBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+    previewBtn.textContent = 'Preview in Gmail';
+    previewBtn.addEventListener('click', () => {
+      const q = buildGmailSearchQuery(rule.criteria);
+      if (q) this.onPreviewSearch(q);
+    });
+
+    const applyBtn = this.doc.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = rule.applied ? 'ggf-btn ggf-btn-outlined ggf-btn-sm' : 'ggf-btn ggf-btn-tonal ggf-btn-sm';
+    applyBtn.dataset.testid = `apply-rule-${rule.id}`;
+    applyBtn.disabled = Boolean(rule.applied) || this.applyingRuleId === rule.id || this.loading;
+    if (rule.applied) {
+      applyBtn.textContent = 'Filter Created';
+    } else if (this.applyingRuleId === rule.id) {
+      applyBtn.textContent = 'Applying...';
+    } else {
+      applyBtn.textContent = 'Create Filter';
+    }
+    applyBtn.addEventListener('click', () => void this.handleApplyRule(rule));
+
+    actions.append(previewBtn, applyBtn);
+    card.appendChild(actions);
+    return card;
+  }
+
+  private renderFooter(): HTMLElement {
+    const footer = this.doc.createElement('div');
+    footer.className = 'ggf-footer';
+
+    const exportBtn = this.doc.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'ggf-btn ggf-btn-outlined ggf-btn-sm';
+    exportBtn.textContent = 'Export XML';
+    exportBtn.addEventListener('click', () => this.handleExportXml());
+
+    const pendingCount = this.analysis?.rules.filter((r) => !r.applied).length ?? 0;
+    const applyAllBtn = this.doc.createElement('button');
+    applyAllBtn.type = 'button';
+    applyAllBtn.className = 'ggf-btn ggf-btn-primary ggf-btn-sm';
+    applyAllBtn.dataset.testid = 'apply-all-btn';
+    applyAllBtn.disabled = pendingCount === 0 || this.loading;
+    applyAllBtn.textContent = pendingCount > 0 ? `Apply All (${pendingCount})` : 'All Applied';
+    applyAllBtn.addEventListener('click', () => void this.handleApplyAll());
+
+    footer.append(exportBtn, applyAllBtn);
+    return footer;
+  }
+
+  private renderSettingsView(): HTMLElement {
+    const container = this.doc.createElement('div');
+    container.style.display = 'flex';
+    container.style.flexDirection = 'column';
+    container.style.gap = '12px';
+
+    // Gemini Card
+    const geminiCard = this.doc.createElement('div');
+    geminiCard.className = 'ggf-card';
+    const gHeading = this.doc.createElement('p');
+    gHeading.className = 'ggf-section-label';
+    gHeading.textContent = 'Gemini API';
+
+    const keyField = this.doc.createElement('div');
+    keyField.className = 'ggf-field';
+    const keyLabel = this.doc.createElement('label');
+    keyLabel.textContent = 'Gemini API Key';
+    keyLabel.setAttribute('for', 'ggf-gemini-key');
+    const keyInput = this.doc.createElement('input');
+    keyInput.id = 'ggf-gemini-key';
+    keyInput.type = 'password';
+    keyInput.className = 'ggf-input';
+    keyInput.value = this.settings.geminiApiKey;
+    keyInput.placeholder = 'AIza...';
+    keyField.append(keyLabel, keyInput);
+
+    const modelField = this.doc.createElement('div');
+    modelField.className = 'ggf-field';
+    const modelLabel = this.doc.createElement('label');
+    modelLabel.textContent = 'Model';
+    modelLabel.setAttribute('for', 'ggf-gemini-model');
+    const modelSelect = this.doc.createElement('select');
+    modelSelect.id = 'ggf-gemini-model';
+    modelSelect.className = 'ggf-select';
+    for (const m of ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']) {
+      const opt = this.doc.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      opt.selected = this.settings.geminiModel === m;
+      modelSelect.appendChild(opt);
+    }
+    modelField.append(modelLabel, modelSelect);
+
+    const maxField = this.doc.createElement('div');
+    maxField.className = 'ggf-field';
+    const maxLabel = this.doc.createElement('label');
+    maxLabel.textContent = 'Max emails per analysis (5–100)';
+    maxLabel.setAttribute('for', 'ggf-max-emails');
+    const maxInput = this.doc.createElement('input');
+    maxInput.id = 'ggf-max-emails';
+    maxInput.type = 'number';
+    maxInput.min = '5';
+    maxInput.max = '100';
+    maxInput.className = 'ggf-input';
+    maxInput.value = String(this.settings.maxEmailsToAnalyze);
+    maxField.append(maxLabel, maxInput);
+
+    geminiCard.append(gHeading, keyField, modelField, maxField);
+
+    // Gmail OAuth Card
+    const oauthCard = this.doc.createElement('div');
+    oauthCard.className = 'ggf-card';
+    const oHeading = this.doc.createElement('p');
+    oHeading.className = 'ggf-section-label';
+    oHeading.textContent = 'Gmail API OAuth2';
+
+    const clientField = this.doc.createElement('div');
+    clientField.className = 'ggf-field';
+    const clientLabel = this.doc.createElement('label');
+    clientLabel.textContent = 'Google OAuth Client ID (Web Application)';
+    clientLabel.setAttribute('for', 'ggf-client-id');
+    const clientInput = this.doc.createElement('input');
+    clientInput.id = 'ggf-client-id';
+    clientInput.type = 'text';
+    clientInput.className = 'ggf-input';
+    clientInput.value = this.settings.googleClientId;
+    clientInput.placeholder = '1234567890-abc.apps.googleusercontent.com';
+    clientField.append(clientLabel, clientInput);
+
+    const redirectField = this.doc.createElement('div');
+    redirectField.className = 'ggf-field';
+    const redirectLabel = this.doc.createElement('label');
+    redirectLabel.textContent = 'Authorized Redirect URI (copy into Google Cloud Console)';
+    const redirectBox = this.doc.createElement('div');
+    redirectBox.className = 'ggf-mono-box';
+    redirectBox.textContent = this.authStatus.redirectUri || 'Available when loaded in Firefox';
+    redirectField.append(redirectLabel, redirectBox);
+
+    const authBtnRow = this.doc.createElement('div');
+    authBtnRow.className = 'ggf-row-between';
+
+    const saveBtn = this.doc.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'ggf-btn ggf-btn-primary';
+    saveBtn.dataset.testid = 'save-settings-btn';
+    saveBtn.textContent = 'Save Settings';
+    saveBtn.addEventListener('click', async () => {
+      try {
+        this.settings = await this.callBg<ExtensionSettings>({
+          type: 'SAVE_SETTINGS',
+          settings: {
+            geminiApiKey: keyInput.value,
+            geminiModel: modelSelect.value,
+            googleClientId: clientInput.value,
+            maxEmailsToAnalyze: Number(maxInput.value) || 40,
+          },
+        });
+        this.authStatus = await this.callBg<AuthStatus>({ type: 'GET_AUTH_STATUS' });
+        this.successBanner = 'Settings saved.';
+        this.errorBanner = null;
+      } catch (err) {
+        this.errorBanner = err instanceof Error ? err.message : String(err);
+      }
+      this.render();
+    });
+
+    const authToggleBtn = this.doc.createElement('button');
+    authToggleBtn.type = 'button';
+    authToggleBtn.className = 'ggf-btn ggf-btn-outlined';
+    authToggleBtn.textContent = this.authStatus.signedIn ? 'Disconnect Gmail' : 'Connect Gmail';
+    authToggleBtn.addEventListener('click', () => {
+      if (this.authStatus.signedIn) {
+        void this.handleSignOut();
+      } else {
+        void this.handleSignIn();
+      }
+    });
+
+    authBtnRow.append(saveBtn, authToggleBtn);
+    oauthCard.append(oHeading, clientField, redirectField, authBtnRow);
+
+    container.append(geminiCard, oauthCard);
+    return container;
+  }
+}

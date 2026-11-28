@@ -1,0 +1,25 @@
+{
+  "name": "gemini-gmail-filters",
+  "version": "1.0.0",
+  "description": "Firefox extension that integrates natively into Gmail and uses Gemini to analyze emails and generate Gmail labeling rules via the Gmail API.",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:all": "npm run typecheck && npm run build && npm test && npm run test:e2e",
+    "package": "npm run build && web-ext build --source-dir dist --artifacts-dir web-ext-artifacts --overwrite-dest"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.0",
+    "jsdom": "^26.1.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0",
+    "web-ext": "^8.5.0"
+  }
+}

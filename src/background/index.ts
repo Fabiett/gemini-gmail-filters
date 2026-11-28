@@ -1,0 +1,191 @@
+import { loadSettings, saveSettings } from '../shared/storage';
+import {
+  AnalysisResult,
+  ApplyRuleResult,
+  AuthStatus,
+  ExtensionMessage,
+  ExtensionResponse,
+} from '../shared/types';
+import { generateLabelingRules } from './gemini-api';
+import { GmailApiClient, GmailAuthError } from './gmail-api';
+import {
+  getOAuthRedirectUri,
+  getValidAccessToken,
+  signInWithGoogle,
+  signOutFromGoogle,
+} from './oauth';
+
+async function getAuthStatus(): Promise<AuthStatus> {
+  const [settings, token] = await Promise.all([loadSettings(), getValidAccessToken()]);
+  return {
+    signedIn: Boolean(token),
+    email: token?.email,
+    expiresAt: token?.expiresAt,
+    redirectUri: getOAuthRedirectUri(),
+    hasClientId: Boolean(settings.googleClientId),
+    hasGeminiKey: Boolean(settings.geminiApiKey),
+  };
+}
+
+async function handleMessage(message: ExtensionMessage): Promise<unknown> {
+  switch (message.type) {
+    case 'GET_SETTINGS': {
+      return loadSettings();
+    }
+
+    case 'SAVE_SETTINGS': {
+      return saveSettings(message.settings);
+    }
+
+    case 'GET_AUTH_STATUS': {
+      return getAuthStatus();
+    }
+
+    case 'SIGN_IN': {
+      const settings = await loadSettings();
+      await signInWithGoogle({
+        clientId: settings.googleClientId,
+        fetchProfileEmail: async (accessToken) => {
+          const client = new GmailApiClient(accessToken);
+          const profile = await client.getProfile();
+          return profile.emailAddress;
+        },
+      });
+      return getAuthStatus();
+    }
+
+    case 'SIGN_OUT': {
+      await signOutFromGoogle();
+      return getAuthStatus();
+    }
+
+    case 'ANALYZE_EMAILS': {
+      const settings = await loadSettings();
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+      if (!settings.geminiApiKey) {
+        throw new Error('Please add your Gemini API key in Settings first.');
+      }
+
+      const gmail = new GmailApiClient(token.accessToken);
+      const maxEmails = message.options?.maxEmails ?? settings.maxEmailsToAnalyze;
+
+      try {
+        const [emails, existingLabels, existingFilters] = await Promise.all([
+          gmail.listRecentMessages(maxEmails, message.options?.query),
+          gmail.listLabels(),
+          gmail.listFilters(),
+        ]);
+
+        const geminiResult = await generateLabelingRules({
+          apiKey: settings.geminiApiKey,
+          model: settings.geminiModel,
+          emails,
+          existingLabels,
+          existingFilters,
+          customInstructions: message.options?.customInstructions ?? settings.customInstructions,
+        });
+
+        const result: AnalysisResult = {
+          analyzedCount: emails.length,
+          existingLabelCount: existingLabels.filter((l) => l.type === 'user').length,
+          existingFilterCount: existingFilters.length,
+          rules: geminiResult.rules,
+          summary: geminiResult.summary,
+        };
+        return result;
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    case 'APPLY_RULE': {
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        return await gmail.applyRule(message.rule, {
+          applyRetroactively: Boolean(message.applyRetroactively),
+        });
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    case 'APPLY_RULES_BATCH': {
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        const existingLabels = await gmail.listLabels();
+        const results: ApplyRuleResult[] = [];
+        for (const rule of message.rules) {
+          const res = await gmail.applyRule(rule, {
+            applyRetroactively: Boolean(message.applyRetroactively),
+            existingLabels,
+          });
+          if (res.labelCreated) {
+            existingLabels.push({ id: res.labelId, name: res.labelName, type: 'user' });
+          }
+          results.push(res);
+        }
+        return results;
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    default: {
+      throw new Error(`Unknown message type: ${(message as { type?: string }).type}`);
+    }
+  }
+}
+
+const browserRuntime = (
+  globalThis as unknown as {
+    browser?: { runtime?: { onMessage?: { addListener: (fn: (msg: ExtensionMessage) => Promise<ExtensionResponse>) => void } } };
+    chrome?: { runtime?: { onMessage?: { addListener: (fn: (msg: ExtensionMessage, sender: unknown, sendResponse: (res: ExtensionResponse) => void) => boolean) => void } } };
+  }
+);
+
+if (browserRuntime.browser?.runtime?.onMessage) {
+  browserRuntime.browser.runtime.onMessage.addListener((message: ExtensionMessage) => {
+    return handleMessage(message)
+      .then((data): ExtensionResponse => ({ ok: true, data }))
+      .catch((err): ExtensionResponse => ({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+  });
+} else if (browserRuntime.chrome?.runtime?.onMessage) {
+  browserRuntime.chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    handleMessage(message)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      );
+    return true;
+  });
+}
+
+export { handleMessage };

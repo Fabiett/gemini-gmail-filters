@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Gemini Gmail Filters</title>
+    <style>
+      body {
+        width: 300px;
+        margin: 0;
+        padding: 16px;
+        font-family: "Google Sans", Roboto, Arial, sans-serif;
+        font-size: 13px;
+        color: #1f1f1f;
+        background: #ffffff;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .header h1 {
+        font-size: 15px;
+        font-weight: 500;
+        margin: 0;
+      }
+      .status-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        background: #f0f4f9;
+        border-radius: 12px;
+        padding: 10px 12px;
+        margin-bottom: 14px;
+      }
+      .status-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 12px;
+      }
+      .pill {
+        padding: 2px 8px;
+        border-radius: 10px;
+        font-size: 11px;
+        font-weight: 500;
+      }
+      .pill-ok {
+        background: #e6f4ea;
+        color: #137333;
+      }
+      .pill-warn {
+        background: #fef7e0;
+        color: #b06000;
+      }
+      .btn {
+        width: 100%;
+        padding: 9px 16px;
+        border: none;
+        border-radius: 20px;
+        background: #0b57d0;
+        color: #ffffff;
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .btn:hover {
+        background: #0842a0;
+      }
+      .hint {
+        margin: 10px 0 0;
+        font-size: 11px;
+        color: #5f6368;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <img src="icons/icon.svg" width="24" height="24" alt="" />
+      <h1>Gemini Gmail Filters</h1>
+    </div>
+    <div class="status-list">
+      <div class="status-row">
+        <span>Gmail API</span>
+        <span id="gmail-status" class="pill pill-warn">Checking...</span>
+      </div>
+      <div class="status-row">
+        <span>Gemini API Key</span>
+        <span id="gemini-status" class="pill pill-warn">Checking...</span>
+      </div>
+    </div>
+    <button id="open-gmail-btn" class="btn" type="button">Open Gmail</button>
+    <p class="hint">Click the <strong>Label Rules</strong> button inside Gmail's top bar to analyze emails and manage settings.</p>
+    <script src="popup.js"></script>
+  </body>
+</html>
