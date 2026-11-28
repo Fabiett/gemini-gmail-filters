@@ -79,4 +79,46 @@ describe('oauth', () => {
     expect(token.accessToken).toBe('tok_abc');
     expect(token.email).toBe('alice@gmail.com');
   });
+
+  it('falls back to tabs.onUpdated if launchWebAuthFlow misses the redirect', async () => {
+    const storage = createMemoryStorage();
+    let tabListener: ((tabId: number, changeInfo: { url?: string }, tab: { url?: string }) => void) | null = null;
+    let closedTabId: number | null = null;
+
+    const token = await signInWithGoogle({
+      clientId: 'cid',
+      storage,
+      identity: {
+        getRedirectURL: () => 'https://ext.extensions.allizom.org/',
+        launchWebAuthFlow: async ({ url }) => {
+          const state = new URL(url).searchParams.get('state')!;
+          // Simulate Firefox Fission missing the intercept and loading the redirect URL in a tab
+          setTimeout(() => {
+            tabListener?.(
+              42,
+              { url: `https://ext.extensions.allizom.org/#access_token=tok_fallback&expires_in=3600&state=${state}` },
+              {}
+            );
+          }, 10);
+          return new Promise(() => {}); // hangs until tab is closed
+        },
+      },
+      tabs: {
+        onUpdated: {
+          addListener: (fn) => {
+            tabListener = fn;
+          },
+          removeListener: () => {
+            tabListener = null;
+          },
+        },
+        remove: async (id) => {
+          closedTabId = id;
+        },
+      },
+    });
+
+    expect(token.accessToken).toBe('tok_fallback');
+    expect(closedTabId).toBe(42);
+  });
 });

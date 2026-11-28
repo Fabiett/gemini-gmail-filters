@@ -104,10 +104,79 @@ export async function getValidAccessToken(
   return token;
 }
 
+export interface TabsLike {
+  onUpdated: {
+    addListener(fn: (tabId: number, changeInfo: { url?: string }, tab: { url?: string }) => void): void;
+    removeListener(fn: (tabId: number, changeInfo: { url?: string }, tab: { url?: string }) => void): void;
+  };
+  remove(tabId: number): Promise<void>;
+}
+
+function getBrowserTabs(): TabsLike | undefined {
+  const g = globalThis as unknown as {
+    browser?: { tabs?: TabsLike };
+    chrome?: { tabs?: TabsLike };
+  };
+  return g.browser?.tabs ?? g.chrome?.tabs;
+}
+
+async function launchAuthFlowWithFallback(
+  identity: IdentityLike,
+  authUrl: string,
+  redirectUri: string,
+  tabs: TabsLike | undefined = getBrowserTabs()
+): Promise<string> {
+  if (!tabs?.onUpdated) {
+    return identity.launchWebAuthFlow({ url: authUrl, interactive: true });
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      tabs.onUpdated.removeListener(onTabUpdated);
+    };
+
+    const onTabUpdated = (
+      tabId: number,
+      changeInfo: { url?: string },
+      tab: { url?: string }
+    ) => {
+      const candidateUrl = changeInfo.url ?? tab?.url;
+      if (!settled && candidateUrl && candidateUrl.startsWith(redirectUri)) {
+        settled = true;
+        cleanup();
+        void tabs.remove(tabId).catch(() => {});
+        resolve(candidateUrl);
+      }
+    };
+
+    tabs.onUpdated.addListener(onTabUpdated);
+
+    identity
+      .launchWebAuthFlow({ url: authUrl, interactive: true })
+      .then((callbackUrl) => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          resolve(callbackUrl);
+        }
+      })
+      .catch((err) => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      });
+  });
+}
+
 export async function signInWithGoogle(params: {
   clientId: string;
   identity?: IdentityLike;
   storage?: StorageLike;
+  tabs?: TabsLike;
   fetchProfileEmail?: (accessToken: string) => Promise<string | undefined>;
 }): Promise<OAuthTokenData> {
   const clientId = params.clientId.trim();
@@ -125,10 +194,12 @@ export async function signInWithGoogle(params: {
     prompt: 'select_account',
   });
 
-  const callbackUrl = await identity.launchWebAuthFlow({
-    url: authUrl,
-    interactive: true,
-  });
+  const callbackUrl = await launchAuthFlowWithFallback(
+    identity,
+    authUrl,
+    redirectUri,
+    params.tabs
+  );
 
   const tokenData = parseOAuthRedirectUrl(callbackUrl, state);
 
