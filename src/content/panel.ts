@@ -491,7 +491,18 @@ export class GmailFilterPanel {
         const b = this.doc.createElement('div');
         b.className = 'ggf-banner ggf-banner-error';
         b.setAttribute('role', 'alert');
-        b.textContent = this.errorBanner;
+        const span = this.doc.createElement('span');
+        span.textContent = this.errorBanner;
+        const close = this.doc.createElement('button');
+        close.type = 'button';
+        close.className = 'ggf-toast-close';
+        close.setAttribute('aria-label', 'Dismiss error');
+        close.textContent = '×';
+        close.addEventListener('click', () => {
+          this.errorBanner = null;
+          this.render();
+        });
+        b.append(span, close);
         toastWrap.appendChild(b);
       }
 
@@ -499,7 +510,18 @@ export class GmailFilterPanel {
         const b = this.doc.createElement('div');
         b.className = 'ggf-banner ggf-banner-success';
         b.setAttribute('role', 'status');
-        b.textContent = this.successBanner;
+        const span = this.doc.createElement('span');
+        span.textContent = this.successBanner;
+        const close = this.doc.createElement('button');
+        close.type = 'button';
+        close.className = 'ggf-toast-close';
+        close.setAttribute('aria-label', 'Dismiss notification');
+        close.textContent = '×';
+        close.addEventListener('click', () => {
+          this.successBanner = null;
+          this.render();
+        });
+        b.append(span, close);
         toastWrap.appendChild(b);
       }
 

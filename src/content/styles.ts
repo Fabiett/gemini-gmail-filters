@@ -240,14 +240,40 @@ export const PANEL_STYLES = `
   border-radius: 3px 3px 0 0;
 }
 
-/* Body */
+/* Floating Toast / Snackbar (never shifts layout) */
 .ggf-toast-wrap {
-  padding: 10px 16px 0;
-  background: var(--ggf-bg);
-  flex-shrink: 0;
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 58px;
+  z-index: 20;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  pointer-events: none;
+}
+
+.ggf-toast-wrap .ggf-banner {
+  pointer-events: auto;
+  justify-content: space-between;
+  align-items: center;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
+}
+
+.ggf-toast-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+  opacity: 0.75;
+  flex-shrink: 0;
+}
+
+.ggf-toast-close:hover {
+  opacity: 1;
 }
 
 .ggf-body {
