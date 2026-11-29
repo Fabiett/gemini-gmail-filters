@@ -1,6 +1,7 @@
 import { isValidRule, sanitizeLabelName } from '../shared/rule-utils';
 import {
   EmailSummary,
+  FilterSnapshot,
   GmailFilter,
   GmailLabel,
   LabelSenderNotesMap,
@@ -530,6 +531,97 @@ export function buildRefactorPrompt(
   return sections.join('\n');
 }
 
+function buildFilterSnapshotMap(
+  existingFilters: GmailFilter[],
+  existingLabels: GmailLabel[]
+): Map<string, FilterSnapshot> {
+  const labelIdToName = new Map<string, string>();
+  for (const l of existingLabels) {
+    labelIdToName.set(l.id, l.name);
+  }
+  const map = new Map<string, FilterSnapshot>();
+  for (const f of existingFilters) {
+    const addIds = f.action.addLabelIds ?? [];
+    const removeIds = f.action.removeLabelIds ?? [];
+    map.set(f.id, {
+      criteria: {
+        from: f.criteria.from,
+        to: f.criteria.to,
+        subject: f.criteria.subject,
+        query: f.criteria.query,
+        negatedQuery: f.criteria.negatedQuery,
+        hasAttachment: f.criteria.hasAttachment,
+      },
+      labelNames: addIds
+        .filter((id) => id !== 'STARRED')
+        .map((id) => labelIdToName.get(id) ?? id),
+      archive: removeIds.includes('INBOX'),
+      markRead: removeIds.includes('UNREAD'),
+      star: addIds.includes('STARRED'),
+      neverSpam: removeIds.includes('SPAM'),
+    });
+  }
+  return map;
+}
+
+function normalizeRefactorActions(
+  rawActions: Array<Partial<ProposedRefactorAction>> | undefined,
+  existingFilters: GmailFilter[],
+  existingLabels: GmailLabel[]
+): ProposedRefactorAction[] {
+  const filterMap = buildFilterSnapshotMap(existingFilters, existingLabels);
+  return (rawActions ?? [])
+    .map((a, idx): ProposedRefactorAction => {
+      const filterId = a.filterId?.trim() || undefined;
+      return {
+        id: `refactor-${Date.now()}-${idx + 1}`,
+        type:
+          a.type === 'rename_label' ||
+          a.type === 'merge_labels' ||
+          a.type === 'update_filter' ||
+          a.type === 'delete_filter'
+            ? a.type
+            : 'rename_label',
+        title: (a.title || `Refactor ${idx + 1}`).trim(),
+        reasoning: (a.reasoning || '').trim(),
+        sourceLabelName: a.sourceLabelName ? sanitizeLabelName(a.sourceLabelName) : undefined,
+        targetLabelName: a.targetLabelName ? sanitizeLabelName(a.targetLabelName) : undefined,
+        filterId,
+        currentFilter: filterId ? filterMap.get(filterId) : undefined,
+        newCriteria: a.newCriteria
+          ? {
+              from: a.newCriteria.from?.trim() || undefined,
+              to: a.newCriteria.to?.trim() || undefined,
+              subject: a.newCriteria.subject?.trim() || undefined,
+              query: a.newCriteria.query?.trim() || undefined,
+              negatedQuery: a.newCriteria.negatedQuery?.trim() || undefined,
+              hasAttachment: Boolean(a.newCriteria.hasAttachment),
+            }
+          : undefined,
+        newActions: a.newActions?.labelName
+          ? {
+              labelName: sanitizeLabelName(a.newActions.labelName),
+              archive: Boolean(a.newActions.archive),
+              markRead: Boolean(a.newActions.markRead),
+              star: Boolean(a.newActions.star),
+              neverSpam: Boolean(a.newActions.neverSpam),
+            }
+          : undefined,
+        selected: true,
+      };
+    })
+    .filter((a) => {
+      if (a.type === 'rename_label' || a.type === 'merge_labels') {
+        return Boolean(a.sourceLabelName && a.targetLabelName);
+      }
+      if (a.type === 'delete_filter') return Boolean(a.filterId);
+      if (a.type === 'update_filter') {
+        return Boolean(a.filterId && a.newCriteria && a.newActions?.labelName);
+      }
+      return false;
+    });
+}
+
 export async function generateRefactorSuggestions(
   input: GeminiRefactorInput,
   fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
@@ -589,54 +681,11 @@ export async function generateRefactorSuggestions(
     throw new Error('Gemini returned invalid JSON for refactor suggestions.');
   }
 
-  const actions: ProposedRefactorAction[] = (parsed.actions ?? [])
-    .map((a, idx): ProposedRefactorAction => ({
-      id: `refactor-${Date.now()}-${idx + 1}`,
-      type:
-        a.type === 'rename_label' ||
-        a.type === 'merge_labels' ||
-        a.type === 'update_filter' ||
-        a.type === 'delete_filter'
-          ? a.type
-          : 'rename_label',
-      title: (a.title || `Refactor ${idx + 1}`).trim(),
-      reasoning: (a.reasoning || '').trim(),
-      sourceLabelName: a.sourceLabelName ? sanitizeLabelName(a.sourceLabelName) : undefined,
-      targetLabelName: a.targetLabelName ? sanitizeLabelName(a.targetLabelName) : undefined,
-      filterId: a.filterId?.trim() || undefined,
-      newCriteria: a.newCriteria
-        ? {
-            from: a.newCriteria.from?.trim() || undefined,
-            to: a.newCriteria.to?.trim() || undefined,
-            subject: a.newCriteria.subject?.trim() || undefined,
-            query: a.newCriteria.query?.trim() || undefined,
-            negatedQuery: a.newCriteria.negatedQuery?.trim() || undefined,
-            hasAttachment: Boolean(a.newCriteria.hasAttachment),
-          }
-        : undefined,
-      newActions: a.newActions?.labelName
-        ? {
-            labelName: sanitizeLabelName(a.newActions.labelName),
-            archive: Boolean(a.newActions.archive),
-            markRead: Boolean(a.newActions.markRead),
-            star: Boolean(a.newActions.star),
-            neverSpam: Boolean(a.newActions.neverSpam),
-          }
-        : undefined,
-      selected: true,
-    }))
-    .filter((a) => {
-      if (a.type === 'rename_label' || a.type === 'merge_labels') {
-        return Boolean(a.sourceLabelName && a.targetLabelName);
-      }
-      if (a.type === 'delete_filter') {
-        return Boolean(a.filterId);
-      }
-      if (a.type === 'update_filter') {
-        return Boolean(a.filterId && a.newCriteria && a.newActions?.labelName);
-      }
-      return false;
-    });
+  const actions = normalizeRefactorActions(
+    parsed.actions,
+    input.existingFilters,
+    input.existingLabels
+  );
 
   return {
     summary: (parsed.summary || `Suggested ${actions.length} refactor action(s).`).trim(),
@@ -731,52 +780,11 @@ export async function refineRefactorSuggestions(
     throw new Error('Gemini returned invalid JSON for refined refactor suggestions.');
   }
 
-  const actions: ProposedRefactorAction[] = (parsed.actions ?? [])
-    .map((a, idx): ProposedRefactorAction => ({
-      id: `refactor-${Date.now()}-${idx + 1}`,
-      type:
-        a.type === 'rename_label' ||
-        a.type === 'merge_labels' ||
-        a.type === 'update_filter' ||
-        a.type === 'delete_filter'
-          ? a.type
-          : 'rename_label',
-      title: (a.title || `Refactor ${idx + 1}`).trim(),
-      reasoning: (a.reasoning || '').trim(),
-      sourceLabelName: a.sourceLabelName ? sanitizeLabelName(a.sourceLabelName) : undefined,
-      targetLabelName: a.targetLabelName ? sanitizeLabelName(a.targetLabelName) : undefined,
-      filterId: a.filterId?.trim() || undefined,
-      newCriteria: a.newCriteria
-        ? {
-            from: a.newCriteria.from?.trim() || undefined,
-            to: a.newCriteria.to?.trim() || undefined,
-            subject: a.newCriteria.subject?.trim() || undefined,
-            query: a.newCriteria.query?.trim() || undefined,
-            negatedQuery: a.newCriteria.negatedQuery?.trim() || undefined,
-            hasAttachment: Boolean(a.newCriteria.hasAttachment),
-          }
-        : undefined,
-      newActions: a.newActions?.labelName
-        ? {
-            labelName: sanitizeLabelName(a.newActions.labelName),
-            archive: Boolean(a.newActions.archive),
-            markRead: Boolean(a.newActions.markRead),
-            star: Boolean(a.newActions.star),
-            neverSpam: Boolean(a.newActions.neverSpam),
-          }
-        : undefined,
-      selected: true,
-    }))
-    .filter((a) => {
-      if (a.type === 'rename_label' || a.type === 'merge_labels') {
-        return Boolean(a.sourceLabelName && a.targetLabelName);
-      }
-      if (a.type === 'delete_filter') return Boolean(a.filterId);
-      if (a.type === 'update_filter') {
-        return Boolean(a.filterId && a.newCriteria && a.newActions?.labelName);
-      }
-      return false;
-    });
+  const actions = normalizeRefactorActions(
+    parsed.actions,
+    input.existingFilters,
+    input.existingLabels
+  );
 
   return {
     summary: (parsed.summary || `Updated ${actions.length} refactor proposal(s).`).trim(),

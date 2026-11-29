@@ -1496,32 +1496,12 @@ export class GmailFilterPanel {
     badge.textContent = action.applied ? 'Accepted' : typeLabels[action.type];
     header.append(titleWrap, badge);
 
+    const diffBox = this.renderRefactorDiff(action);
     const reasoning = this.doc.createElement('p');
     reasoning.className = 'ggf-reasoning';
     reasoning.textContent = action.reasoning;
 
-    const chips = this.doc.createElement('div');
-    chips.className = 'ggf-chips';
-    if (action.sourceLabelName) {
-      const chip = this.doc.createElement('span');
-      chip.className = 'ggf-chip';
-      chip.textContent = `from:${action.sourceLabelName}`;
-      chips.appendChild(chip);
-    }
-    if (action.filterId) {
-      const chip = this.doc.createElement('span');
-      chip.className = 'ggf-chip';
-      chip.textContent = `filter:${action.filterId}`;
-      chips.appendChild(chip);
-    }
-    if (action.newActions?.labelName) {
-      const chip = this.doc.createElement('span');
-      chip.className = 'ggf-chip';
-      chip.textContent = `label:${action.newActions.labelName}`;
-      chips.appendChild(chip);
-    }
-
-    card.append(header, reasoning, chips);
+    card.append(header, diffBox, reasoning);
 
     // Editable target label for rename/merge proposals (mirrors New Rules inline editing)
     if (
@@ -1532,7 +1512,7 @@ export class GmailFilterPanel {
       targetRow.className = 'ggf-label-input-row';
       const cap = this.doc.createElement('span');
       cap.className = 'ggf-help-text';
-      cap.textContent = 'To:';
+      cap.textContent = 'Target:';
       const input = this.doc.createElement('input');
       input.type = 'text';
       input.className = 'ggf-input';
@@ -1548,13 +1528,21 @@ export class GmailFilterPanel {
     const actionsRow = this.doc.createElement('div');
     actionsRow.className = 'ggf-rule-actions';
 
-    if (action.sourceLabelName) {
+    const previewQuery = action.sourceLabelName
+      ? `label:"${action.sourceLabelName}"`
+      : action.currentFilter
+        ? buildGmailSearchQuery(action.currentFilter.criteria)
+        : action.newCriteria
+          ? buildGmailSearchQuery(action.newCriteria)
+          : '';
+
+    if (previewQuery) {
       const previewBtn = this.doc.createElement('button');
       previewBtn.type = 'button';
       previewBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
       previewBtn.textContent = 'Preview in Gmail';
       previewBtn.addEventListener('click', () => {
-        this.onPreviewSearch(`label:"${action.sourceLabelName}"`);
+        this.onPreviewSearch(previewQuery);
       });
       actionsRow.appendChild(previewBtn);
     } else {
@@ -1578,6 +1566,156 @@ export class GmailFilterPanel {
 
     card.appendChild(actionsRow);
     return card;
+  }
+
+  private renderRefactorDiff(action: ProposedRefactorAction): HTMLElement {
+    const box = this.doc.createElement('div');
+    box.className = 'ggf-diff-box';
+
+    const renderFilterRow = (
+      kind: 'before' | 'after',
+      tagText: string,
+      criteria: ProposedRefactorAction['newCriteria'],
+      labels: string[],
+      flags: { archive: boolean; markRead: boolean; star: boolean; neverSpam: boolean }
+    ) => {
+      const row = this.doc.createElement('div');
+      row.className = `ggf-diff-row ggf-diff-${kind}`;
+
+      const tag = this.doc.createElement('span');
+      tag.className = 'ggf-diff-tag';
+      tag.textContent = tagText;
+      row.appendChild(tag);
+
+      const chips = this.doc.createElement('div');
+      chips.className = 'ggf-chips';
+      const addChip = (text: string) => {
+        const chip = this.doc.createElement('span');
+        chip.className = 'ggf-chip';
+        chip.textContent = text;
+        chips.appendChild(chip);
+      };
+      if (criteria?.from) addChip(`from:${criteria.from}`);
+      if (criteria?.to) addChip(`to:${criteria.to}`);
+      if (criteria?.subject) addChip(`subject:${criteria.subject}`);
+      if (criteria?.query) addChip(criteria.query);
+      if (criteria?.negatedQuery) addChip(`-(${criteria.negatedQuery})`);
+      if (criteria?.hasAttachment) addChip('has:attachment');
+      if (chips.childElementCount > 0) {
+        row.appendChild(chips);
+      }
+
+      const meta = this.doc.createElement('div');
+      meta.className = 'ggf-diff-meta';
+      const parts: string[] = [];
+      if (labels.length > 0) parts.push(`Label: ${labels.join(', ')}`);
+      if (flags.archive) parts.push('Skip Inbox');
+      if (flags.markRead) parts.push('Mark read');
+      if (flags.star) parts.push('Star');
+      if (flags.neverSpam) parts.push('Never spam');
+      meta.textContent = parts.length > 0 ? parts.join(' · ') : 'No label actions';
+      row.appendChild(meta);
+
+      return row;
+    };
+
+    if (action.type === 'rename_label' || action.type === 'merge_labels') {
+      const before = this.doc.createElement('div');
+      before.className = 'ggf-diff-row ggf-diff-before';
+      const bTag = this.doc.createElement('span');
+      bTag.className = 'ggf-diff-tag';
+      bTag.textContent = action.type === 'merge_labels' ? 'Merge from' : 'Current label';
+      const bVal = this.doc.createElement('span');
+      bVal.className = 'ggf-chip';
+      bVal.textContent = action.sourceLabelName || '(unknown)';
+      before.append(bTag, bVal);
+
+      const arrow = this.doc.createElement('div');
+      arrow.className = 'ggf-diff-arrow';
+      arrow.textContent = '↓';
+
+      const after = this.doc.createElement('div');
+      after.className = 'ggf-diff-row ggf-diff-after';
+      const aTag = this.doc.createElement('span');
+      aTag.className = 'ggf-diff-tag';
+      aTag.textContent = action.type === 'merge_labels' ? 'Into target label' : 'New label';
+      const aVal = this.doc.createElement('span');
+      aVal.className = 'ggf-chip';
+      aVal.textContent = action.targetLabelName || '(unknown)';
+      after.append(aTag, aVal);
+
+      box.append(before, arrow, after);
+      return box;
+    }
+
+    if (action.type === 'update_filter') {
+      if (action.currentFilter) {
+        box.appendChild(
+          renderFilterRow(
+            'before',
+            'Current filter',
+            action.currentFilter.criteria,
+            action.currentFilter.labelNames,
+            action.currentFilter
+          )
+        );
+      } else if (action.filterId) {
+        const before = this.doc.createElement('div');
+        before.className = 'ggf-diff-row ggf-diff-before';
+        const tag = this.doc.createElement('span');
+        tag.className = 'ggf-diff-tag';
+        tag.textContent = 'Current filter';
+        const idChip = this.doc.createElement('span');
+        idChip.className = 'ggf-chip';
+        idChip.textContent = action.filterId;
+        before.append(tag, idChip);
+        box.appendChild(before);
+      }
+
+      const arrow = this.doc.createElement('div');
+      arrow.className = 'ggf-diff-arrow';
+      arrow.textContent = '↓';
+      box.appendChild(arrow);
+
+      if (action.newActions) {
+        box.appendChild(
+          renderFilterRow(
+            'after',
+            'Updated filter',
+            action.newCriteria,
+            action.newActions.labelName ? [action.newActions.labelName] : [],
+            action.newActions
+          )
+        );
+      }
+      return box;
+    }
+
+    // delete_filter
+    if (action.currentFilter) {
+      box.appendChild(
+        renderFilterRow(
+          'before',
+          'Filter to remove',
+          action.currentFilter.criteria,
+          action.currentFilter.labelNames,
+          action.currentFilter
+        )
+      );
+    } else if (action.filterId) {
+      const before = this.doc.createElement('div');
+      before.className = 'ggf-diff-row ggf-diff-before';
+      const tag = this.doc.createElement('span');
+      tag.className = 'ggf-diff-tag';
+      tag.textContent = 'Filter to remove';
+      const idChip = this.doc.createElement('span');
+      idChip.className = 'ggf-chip';
+      idChip.textContent = action.filterId;
+      before.append(tag, idChip);
+      box.appendChild(before);
+    }
+
+    return box;
   }
 
   private renderRefactorFooter(): HTMLElement {

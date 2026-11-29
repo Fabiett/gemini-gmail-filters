@@ -145,6 +145,15 @@ export type RefactorActionType =
   | 'update_filter'
   | 'delete_filter';
 
+export interface FilterSnapshot {
+  criteria: RuleCriteria;
+  labelNames: string[];
+  archive: boolean;
+  markRead: boolean;
+  star: boolean;
+  neverSpam: boolean;
+}
+
 export interface ProposedRefactorAction {
   id: string;
   type: RefactorActionType;
@@ -153,6 +162,7 @@ export interface ProposedRefactorAction {
   sourceLabelName?: string;
   targetLabelName?: string;
   filterId?: string;
+  currentFilter?: FilterSnapshot;
   newCriteria?: RuleCriteria;
   newActions?: RuleActions;
   selected?: boolean;

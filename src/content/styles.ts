@@ -584,6 +584,69 @@ export const PANEL_STYLES = `
   gap: 8px;
 }
 
+/* Visual Refactor Diff Box */
+.ggf-diff-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ggf-diff-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ggf-border);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.ggf-diff-before {
+  background: var(--ggf-error-bg);
+  border-color: transparent;
+}
+
+.ggf-diff-after {
+  background: var(--ggf-success-bg);
+  border-color: transparent;
+}
+
+.ggf-diff-tag {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.ggf-diff-before .ggf-diff-tag {
+  color: var(--ggf-error-text);
+}
+
+.ggf-diff-after .ggf-diff-tag {
+  color: var(--ggf-success-text);
+}
+
+.ggf-diff-arrow {
+  text-align: center;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--ggf-text-muted);
+  user-select: none;
+}
+
+.ggf-diff-meta {
+  font-size: 11px;
+  color: var(--ggf-text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
 .ggf-rule-title {
   font-size: 14px;
   font-weight: 500;
