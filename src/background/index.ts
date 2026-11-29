@@ -4,6 +4,7 @@ import {
   loadLabelNotes,
   loadSettings,
   saveLabelDescription,
+  saveLabelDescriptionsBatch,
   saveLabelSenderNotes,
   saveSettings,
 } from '../shared/storage';
@@ -17,6 +18,7 @@ import {
   RefactorAnalysisResult,
 } from '../shared/types';
 import {
+  generateAllLabelDescriptions,
   generateLabelDescription,
   generateLabelingRules,
   generateRefactorSuggestions,
@@ -67,6 +69,10 @@ async function handleMessage(
 
     case 'SAVE_LABEL_DESCRIPTION': {
       return saveLabelDescription(message.labelName, message.description);
+    }
+
+    case 'SAVE_LABEL_DESCRIPTIONS_BATCH': {
+      return saveLabelDescriptionsBatch(message.items);
     }
 
     case 'DELETE_LABEL_DESCRIPTION': {
@@ -125,6 +131,44 @@ async function handleMessage(
         existingFilters,
         existingLabelDescriptions,
       });
+    }
+
+    case 'GENERATE_ALL_LABEL_DESCRIPTIONS': {
+      const settings = await loadSettings();
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+      if (!settings.geminiApiKey) {
+        throw new Error('Please add your Gemini API key in Settings first.');
+      }
+
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        onProgress?.('Reading labels & filters...');
+        const [existingLabels, existingFilters, existingLabelNotes, existingLabelDescriptions] =
+          await Promise.all([
+            gmail.listLabels(),
+            gmail.listFilters(),
+            loadLabelNotes(),
+            loadLabelDescriptions(),
+          ]);
+
+        onProgress?.('Asking Gemini to describe all labels & exceptions...');
+        return await generateAllLabelDescriptions({
+          apiKey: settings.geminiApiKey,
+          model: settings.geminiModel,
+          existingLabels,
+          existingFilters,
+          existingLabelNotes,
+          existingLabelDescriptions,
+        });
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
     }
 
     case 'GET_AUTH_STATUS': {

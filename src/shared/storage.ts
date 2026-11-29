@@ -140,6 +140,24 @@ export async function saveLabelDescription(
   return updated;
 }
 
+export async function saveLabelDescriptionsBatch(
+  items: Array<{ labelName: string; description: string }>,
+  storage: StorageLike = getBrowserStorage()
+): Promise<LabelDescriptionsMap> {
+  const existing = await loadLabelDescriptions(storage);
+  const updated: LabelDescriptionsMap = { ...existing };
+  const now = Date.now();
+  for (const item of items) {
+    const cleanLabel = item.labelName.trim();
+    const cleanDesc = item.description.trim();
+    if (cleanLabel && cleanDesc) {
+      updated[cleanLabel] = { description: cleanDesc, updatedAt: now };
+    }
+  }
+  await storage.set({ [LABEL_DESCRIPTIONS_KEY]: updated });
+  return updated;
+}
+
 export async function deleteLabelDescription(
   labelName: string,
   storage: StorageLike = getBrowserStorage()

@@ -6,6 +6,7 @@ import {
   GmailLabel,
   LabelDescriptionsMap,
   LabelSenderNotesMap,
+  ProposedLabelDescription,
   ProposedLabelRule,
   ProposedRefactorAction,
   SenderNote,
@@ -934,6 +935,163 @@ export async function generateLabelDescription(
   }
 
   return { labelName: cleanLabel, description };
+}
+
+const ALL_LABEL_DESCRIPTIONS_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    descriptions: {
+      type: 'ARRAY',
+      description: 'One concise, boundary-aware description per existing Gmail user label.',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          labelName: { type: 'STRING', description: 'Exact existing user label name.' },
+          description: {
+            type: 'STRING',
+            description:
+              '2-3 sentences explaining what emails belong in this label, default handling (e.g. Skip Inbox), and explicit exceptions for overlapping sibling labels (e.g. "Excludes TLDR tech newsletters, which are handled by Newsletters/TLDR").',
+          },
+        },
+        required: ['labelName', 'description'],
+      },
+    },
+  },
+  required: ['descriptions'],
+};
+
+export async function generateAllLabelDescriptions(
+  input: {
+    apiKey: string;
+    model: string;
+    existingLabels: GmailLabel[];
+    existingFilters: GmailFilter[];
+    existingLabelNotes?: LabelSenderNotesMap;
+    existingLabelDescriptions?: LabelDescriptionsMap;
+  },
+  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
+): Promise<ProposedLabelDescription[]> {
+  if (!input.apiKey.trim()) {
+    throw new Error('Please configure your Gemini API key in Settings first.');
+  }
+
+  const userLabels = input.existingLabels
+    .filter((l) => l.type === 'user')
+    .map((l) => l.name)
+    .sort((a, b) => a.localeCompare(b));
+
+  if (userLabels.length === 0) {
+    return [];
+  }
+
+  const labelIdToName = new Map<string, string>();
+  for (const l of input.existingLabels) {
+    labelIdToName.set(l.id, l.name);
+  }
+
+  const filterDigest = input.existingFilters.map((f) => {
+    const addIds = f.action.addLabelIds ?? [];
+    const removeIds = f.action.removeLabelIds ?? [];
+    return {
+      criteria: f.criteria,
+      addLabels: addIds.filter((id) => id !== 'STARRED').map((id) => labelIdToName.get(id) ?? id),
+      archive: removeIds.includes('INBOX'),
+      markRead: removeIds.includes('UNREAD'),
+      star: addIds.includes('STARRED'),
+      neverSpam: removeIds.includes('SPAM'),
+    };
+  });
+
+  const notesDigest =
+    input.existingLabelNotes && Object.keys(input.existingLabelNotes).length > 0
+      ? Object.fromEntries(
+          Object.entries(input.existingLabelNotes).map(([lbl, senders]) => [
+            lbl,
+            Object.fromEntries(Object.entries(senders).map(([s, m]) => [s, m.note])),
+          ])
+        )
+      : null;
+
+  const existingDescDigest =
+    input.existingLabelDescriptions && Object.keys(input.existingLabelDescriptions).length > 0
+      ? Object.fromEntries(
+          Object.entries(input.existingLabelDescriptions).map(([lbl, m]) => [lbl, m.description])
+        )
+      : null;
+
+  const prompt = [
+    'You are an expert Gmail taxonomy architect.',
+    'Generate a clear, concise description (2-3 sentences) for EVERY existing user label listed below.',
+    '',
+    'Requirements for EVERY label description:',
+    '1. Clearly state what kinds of emails and senders belong in this label and the expected handling (e.g. Skip Inbox by default).',
+    '2. EXPLICITLY state exceptions and boundaries against overlapping sibling labels (for example: if both "Dev" and "Newsletters/TLDR" exist, state in "Dev" that tech newsletters like TLDR do NOT go in "Dev" because they are already handled by "Newsletters/TLDR"; if "Finance/PayPal" and "Finance/Banking" exist, clarify their exact boundary).',
+    '3. Cover EVERY label in Existing User Labels using its exact label name.',
+    '4. Respect any existing saved descriptions or sender notes while sharpening boundary exceptions.',
+    '',
+    `Existing User Labels (${userLabels.length}):`,
+    userLabels.join(', '),
+    '',
+    `Existing Filter Rules (${filterDigest.length}):`,
+    filterDigest.length > 0 ? JSON.stringify(filterDigest) : '(none)',
+    '',
+    `Saved Sender Notes:`,
+    notesDigest ? JSON.stringify(notesDigest) : '(none)',
+    '',
+    `Previously Saved Descriptions:`,
+    existingDescDigest ? JSON.stringify(existingDescDigest) : '(none)',
+  ].join('\n');
+
+  const model = input.model.trim() || 'gemini-3.8-flash';
+  const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey.trim())}`;
+
+  const response = await fetchFn(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.2,
+        responseMimeType: 'application/json',
+        responseSchema: ALL_LABEL_DESCRIPTIONS_SCHEMA,
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const errBody = (await response.json()) as { error?: { message?: string } };
+      if (errBody?.error?.message) detail = errBody.error.message;
+    } catch {
+      // Ignore
+    }
+    throw new Error(`Gemini API error: ${detail}`);
+  }
+
+  const data = (await response.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!rawText) {
+    throw new Error('Gemini returned an empty response.');
+  }
+
+  let parsed: { descriptions?: Array<{ labelName?: string; description?: string }> };
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('Gemini returned invalid JSON for label descriptions.');
+  }
+
+  return (parsed.descriptions ?? [])
+    .map((item): ProposedLabelDescription => ({
+      labelName: sanitizeLabelName(item.labelName || ''),
+      description: (item.description || '').trim(),
+      selected: true,
+      saved: false,
+    }))
+    .filter((item) => Boolean(item.labelName && item.description));
 }
 
 export async function refineLabelingRules(

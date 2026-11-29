@@ -10,6 +10,7 @@ import {
   GmailLabel,
   LabelDescriptionsMap,
   LabelSenderNotesMap,
+  ProposedLabelDescription,
   ProposedLabelRule,
   ProposedRefactorAction,
   RefactorAnalysisResult,
@@ -97,6 +98,7 @@ export class GmailFilterPanel {
   private descLabelName = '';
   private descUserPrompt = '';
   private descDraft = '';
+  private proposedDescriptions: ProposedLabelDescription[] = [];
   private generatingDesc = false;
 
   constructor(options: PanelOptions = {}) {
@@ -592,6 +594,88 @@ export class GmailFilterPanel {
     this.render();
   }
 
+  private async handleGenerateAllLabelDescriptions(): Promise<void> {
+    this.generatingDesc = true;
+    this.loadingMessage = 'Describing all labels & exceptions...';
+    this.errorBanner = null;
+    this.successBanner = null;
+    this.render();
+
+    try {
+      const proposals = await sendLongExtensionMessage<ProposedLabelDescription[]>(
+        { type: 'GENERATE_ALL_LABEL_DESCRIPTIONS' },
+        {
+          runtime: this.runtime,
+          onProgress: (text) => {
+            this.loadingMessage = text;
+            const lbl = this.shadow.querySelector<HTMLElement>(
+              '[data-testid="generate-all-desc-btn"] .ggf-btn-label'
+            );
+            if (lbl) lbl.textContent = text;
+          },
+        }
+      );
+      this.proposedDescriptions = proposals.map((p) => ({
+        ...p,
+        selected: true,
+        saved: false,
+      }));
+      this.successBanner =
+        proposals.length > 0
+          ? `Proposed descriptions for ${proposals.length} label(s). Review and save.`
+          : 'No user labels found to describe yet.';
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.generatingDesc = false;
+      this.loadingMessage = '';
+      this.render();
+    }
+  }
+
+  private async handleSaveProposedDescription(item: ProposedLabelDescription): Promise<void> {
+    this.errorBanner = null;
+    this.successBanner = null;
+    try {
+      this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
+        type: 'SAVE_LABEL_DESCRIPTION',
+        labelName: item.labelName,
+        description: item.description,
+      });
+      item.saved = true;
+      this.successBanner = `Saved description for "${item.labelName}".`;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    }
+    this.render();
+  }
+
+  private async handleSaveSelectedDescriptions(): Promise<void> {
+    const pending = this.proposedDescriptions.filter((p) => !p.saved && p.selected !== false);
+    if (pending.length === 0) return;
+
+    this.generatingDesc = true;
+    this.loadingMessage = `Saving ${pending.length} descriptions...`;
+    this.errorBanner = null;
+    this.successBanner = null;
+    this.render();
+
+    try {
+      this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
+        type: 'SAVE_LABEL_DESCRIPTIONS_BATCH',
+        items: pending.map((p) => ({ labelName: p.labelName, description: p.description })),
+      });
+      for (const p of pending) p.saved = true;
+      this.successBanner = `Saved ${pending.length} label description(s).`;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.generatingDesc = false;
+      this.loadingMessage = '';
+      this.render();
+    }
+  }
+
   private async handleDeleteLabelDescription(labelName: string): Promise<void> {
     this.errorBanner = null;
     this.successBanner = null;
@@ -699,6 +783,8 @@ export class GmailFilterPanel {
       this.refactorAnalysis.actions.length > 0
     ) {
       this.root.appendChild(this.renderRefactorFooter());
+    } else if (this.activeView === 'labels' && this.proposedDescriptions.length > 0) {
+      this.root.appendChild(this.renderLabelGuideFooter());
     }
 
     if (prevScrollTop > 0) {
@@ -1857,13 +1943,166 @@ export class GmailFilterPanel {
     frag.style.flexDirection = 'column';
     frag.style.gap = '12px';
 
+    // Auto-describe ALL existing labels & cross-label exceptions
+    const autoCard = this.doc.createElement('div');
+    autoCard.className = 'ggf-card';
+
+    const autoDesc = this.doc.createElement('p');
+    autoDesc.className = 'ggf-reasoning';
+    autoDesc.textContent =
+      'Let Gemini review all your existing labels & filters and propose a purpose + explicit cross-label exceptions for every label.';
+
+    const autoBtn = this.doc.createElement('button');
+    autoBtn.type = 'button';
+    autoBtn.className = 'ggf-btn ggf-btn-primary';
+    autoBtn.dataset.testid = 'generate-all-desc-btn';
+    autoBtn.disabled = this.generatingDesc || this.loading;
+    if (this.generatingDesc) {
+      const sparkle = createSparkleLogo();
+      sparkle.setAttribute('class', 'ggf-sparkle-loading');
+      const path = sparkle.querySelector('path');
+      if (path) path.setAttribute('fill', 'currentColor');
+      const lbl = this.doc.createElement('span');
+      lbl.className = 'ggf-btn-label';
+      lbl.textContent = this.loadingMessage || 'Describing all labels...';
+      autoBtn.append(sparkle, lbl);
+    } else {
+      autoBtn.textContent = `Auto-Describe All Labels (${this.userLabels.length || 'Gmail'})`;
+    }
+    autoBtn.addEventListener('click', () => void this.handleGenerateAllLabelDescriptions());
+
+    autoCard.append(autoDesc, autoBtn);
+    frag.appendChild(autoCard);
+
+    // Proposed batch label descriptions (selectable, inline-editable before saving)
+    if (this.proposedDescriptions.length > 0) {
+      const unapplied = this.proposedDescriptions.filter((p) => !p.saved);
+      if (unapplied.length > 0) {
+        const selectedCount = unapplied.filter((p) => p.selected !== false).length;
+        const selBar = this.doc.createElement('div');
+        selBar.className = 'ggf-selection-bar';
+        const countSpan = this.doc.createElement('span');
+        countSpan.textContent = `${selectedCount} of ${unapplied.length} selected`;
+
+        const selActions = this.doc.createElement('div');
+        selActions.className = 'ggf-selection-actions';
+        const allBtn = this.doc.createElement('button');
+        allBtn.type = 'button';
+        allBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+        allBtn.textContent = 'Select all';
+        allBtn.addEventListener('click', () => {
+          for (const p of unapplied) p.selected = true;
+          this.render();
+        });
+        const noneBtn = this.doc.createElement('button');
+        noneBtn.type = 'button';
+        noneBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+        noneBtn.textContent = 'None';
+        noneBtn.addEventListener('click', () => {
+          for (const p of unapplied) p.selected = false;
+          this.render();
+        });
+        selActions.append(allBtn, noneBtn);
+        selBar.append(countSpan, selActions);
+        frag.appendChild(selBar);
+      }
+
+      for (const item of this.proposedDescriptions) {
+        const isSelected = item.selected !== false;
+        const pCard = this.doc.createElement('div');
+        const stateClass = item.saved
+          ? ' ggf-rule-applied'
+          : isSelected
+            ? ' ggf-rule-selected'
+            : ' ggf-rule-unselected';
+        pCard.className = `ggf-rule-card${stateClass}`;
+
+        const head = this.doc.createElement('div');
+        head.className = 'ggf-rule-header';
+        const titleWrap = this.doc.createElement('div');
+        titleWrap.className = 'ggf-rule-title-wrap';
+        if (!item.saved) {
+          const cb = this.doc.createElement('input');
+          cb.type = 'checkbox';
+          cb.className = 'ggf-rule-check';
+          cb.checked = isSelected;
+          cb.disabled = this.generatingDesc;
+          cb.addEventListener('change', () => {
+            item.selected = cb.checked;
+            this.render();
+          });
+          titleWrap.appendChild(cb);
+        }
+        const title = this.doc.createElement('h3');
+        title.className = 'ggf-rule-title';
+        title.textContent = item.labelName;
+        titleWrap.appendChild(title);
+
+        const badge = this.doc.createElement('span');
+        badge.className = item.saved ? 'ggf-badge ggf-badge-high' : 'ggf-badge ggf-badge-medium';
+        badge.textContent = item.saved ? 'Saved' : 'Proposed';
+        head.append(titleWrap, badge);
+
+        const area = this.doc.createElement('textarea');
+        area.className = 'ggf-textarea';
+        area.style.minHeight = '76px';
+        area.value = item.description;
+        area.disabled = Boolean(item.saved);
+        area.addEventListener('input', () => {
+          item.description = area.value;
+        });
+
+        const actionsRow = this.doc.createElement('div');
+        actionsRow.className = 'ggf-rule-actions';
+        const previewBtn = this.doc.createElement('button');
+        previewBtn.type = 'button';
+        previewBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+        previewBtn.textContent = 'Preview in Gmail';
+        previewBtn.addEventListener('click', () => {
+          this.onPreviewSearch(`label:"${item.labelName}"`);
+        });
+
+        const saveOneBtn = this.doc.createElement('button');
+        saveOneBtn.type = 'button';
+        saveOneBtn.className = item.saved
+          ? 'ggf-btn ggf-btn-outlined ggf-btn-sm'
+          : 'ggf-btn ggf-btn-tonal ggf-btn-sm';
+        saveOneBtn.disabled = Boolean(item.saved) || this.generatingDesc;
+        saveOneBtn.textContent = item.saved ? 'Saved' : 'Accept & Save';
+        saveOneBtn.addEventListener('click', () => void this.handleSaveProposedDescription(item));
+
+        actionsRow.append(previewBtn, saveOneBtn);
+        pCard.append(head, area, actionsRow);
+        frag.appendChild(pCard);
+      }
+    }
+
+    // Custom single-label prompt card (collapsed into <details> when batch proposals are visible)
+    const customContainer =
+      this.proposedDescriptions.length > 0
+        ? (() => {
+            const d = this.doc.createElement('details');
+            d.className = 'ggf-details';
+            const s = this.doc.createElement('summary');
+            s.textContent = 'Generate description for a specific label';
+            d.appendChild(s);
+            return d;
+          })()
+        : (() => {
+            const c = this.doc.createElement('div');
+            c.className = 'ggf-card';
+            return c;
+          })();
+
     const card = this.doc.createElement('div');
-    card.className = 'ggf-card';
+    card.style.display = 'flex';
+    card.style.flexDirection = 'column';
+    card.style.gap = '10px';
 
     const desc = this.doc.createElement('p');
     desc.className = 'ggf-reasoning';
     desc.textContent =
-      'Ask Gemini to write a clear description of what a label should capture and do. Saved descriptions guide Gemini on all future analyses.';
+      'Or describe a single label in your own words and let Gemini turn it into a clear rule specification:';
 
     // Existing label picker (if labels loaded)
     if (this.userLabels.length > 0) {
@@ -1968,7 +2207,8 @@ export class GmailFilterPanel {
     genBtn.addEventListener('click', () => void this.handleGenerateLabelDescription());
 
     card.append(desc, nameField, promptField, genBtn);
-    frag.appendChild(card);
+    customContainer.appendChild(card);
+    frag.appendChild(customContainer);
 
     // Proposed / Draft description card (proposal-first: review/edit before saving)
     if (this.descDraft) {
@@ -2070,6 +2310,40 @@ export class GmailFilterPanel {
     }
 
     return frag;
+  }
+
+  private renderLabelGuideFooter(): HTMLElement {
+    const footer = this.doc.createElement('div');
+    footer.className = 'ggf-footer';
+
+    const pendingCount = this.proposedDescriptions.filter((p) => !p.saved).length;
+    const selectedCount = this.proposedDescriptions.filter(
+      (p) => !p.saved && p.selected !== false
+    ).length;
+
+    const clearBtn = this.doc.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'ggf-btn ggf-btn-outlined ggf-btn-sm';
+    clearBtn.textContent = 'Clear Drafts';
+    clearBtn.addEventListener('click', () => {
+      this.proposedDescriptions = [];
+      this.render();
+    });
+
+    const saveSelectedBtn = this.doc.createElement('button');
+    saveSelectedBtn.type = 'button';
+    saveSelectedBtn.className = 'ggf-btn ggf-btn-primary ggf-btn-sm';
+    saveSelectedBtn.disabled = selectedCount === 0 || this.generatingDesc;
+    saveSelectedBtn.textContent =
+      pendingCount === 0
+        ? 'All Saved'
+        : selectedCount === 0
+          ? 'Select Descriptions'
+          : `Save Selected (${selectedCount})`;
+    saveSelectedBtn.addEventListener('click', () => void this.handleSaveSelectedDescriptions());
+
+    footer.append(clearBtn, saveSelectedBtn);
+    return footer;
   }
 
   private renderFooter(): HTMLElement {

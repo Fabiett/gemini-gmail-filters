@@ -91,6 +91,13 @@ export type LabelDescriptionsMap = Record<
   { description: string; updatedAt: number }
 >;
 
+export interface ProposedLabelDescription {
+  labelName: string;
+  description: string;
+  selected?: boolean;
+  saved?: boolean;
+}
+
 export interface RuleCriteria {
   from?: string;
   to?: string;
@@ -202,8 +209,13 @@ export type ExtensionMessage =
   | { type: 'GET_USER_LABELS' }
   | { type: 'GET_LABEL_DESCRIPTIONS' }
   | { type: 'SAVE_LABEL_DESCRIPTION'; labelName: string; description: string }
+  | {
+      type: 'SAVE_LABEL_DESCRIPTIONS_BATCH';
+      items: Array<{ labelName: string; description: string }>;
+    }
   | { type: 'DELETE_LABEL_DESCRIPTION'; labelName: string }
   | { type: 'GENERATE_LABEL_DESCRIPTION'; labelName: string; userPrompt: string }
+  | { type: 'GENERATE_ALL_LABEL_DESCRIPTIONS' }
   | { type: 'GET_AUTH_STATUS' }
   | { type: 'SIGN_IN' }
   | { type: 'SIGN_OUT' }

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildGeminiPrompt,
+  generateAllLabelDescriptions,
   generateLabelDescription,
   generateLabelingRules,
   refineLabelingRules,
@@ -270,5 +271,57 @@ describe('gemini-api', () => {
     });
     expect(prompt).toContain('User Label Descriptions');
     expect(prompt).toContain('Captures bank transfers');
+  });
+
+  it('auto-describes all existing user labels with cross-label exceptions', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      descriptions: [
+                        {
+                          labelName: 'Dev',
+                          description:
+                            'Developer platform alerts, GitHub PRs, and CI notifications (Skip Inbox). Excludes TLDR tech newsletters, which belong in Newsletters/TLDR.',
+                        },
+                        {
+                          labelName: 'Newsletters/TLDR',
+                          description:
+                            'Daily and weekly TLDR tech digests (Skip Inbox). Excludes direct GitHub/CI alerts handled by Dev.',
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const results = await generateAllLabelDescriptions(
+      {
+        apiKey: 'test-key',
+        model: 'gemini-3.8-flash',
+        existingLabels: [
+          { id: 'L1', name: 'Dev', type: 'user' },
+          { id: 'L2', name: 'Newsletters/TLDR', type: 'user' },
+        ],
+        existingFilters: [],
+      },
+      fetchMock
+    );
+
+    expect(results).toHaveLength(2);
+    expect(results[0].labelName).toBe('Dev');
+    expect(results[0].description).toContain('Excludes TLDR');
+    expect(results[0].selected).toBe(true);
   });
 });
