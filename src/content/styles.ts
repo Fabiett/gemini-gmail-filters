@@ -279,10 +279,17 @@ export const PANEL_STYLES = `
 .ggf-body {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
   padding: 14px 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.ggf-body > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Alerts & Banners */
@@ -294,6 +301,10 @@ export const PANEL_STYLES = `
   align-items: flex-start;
   gap: 8px;
   line-height: 1.4;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .ggf-banner-info {
@@ -325,6 +336,30 @@ export const PANEL_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.ggf-details {
+  background: var(--ggf-surface-subtle);
+  border: 1px solid var(--ggf-border);
+  border-radius: 14px;
+  padding: 10px 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ggf-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ggf-text-secondary);
+  user-select: none;
+}
+
+.ggf-details[open] summary {
+  margin-bottom: 8px;
 }
 
 .ggf-section-label {
@@ -403,6 +438,17 @@ export const PANEL_STYLES = `
   cursor: pointer;
   transition: background 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ggf-btn-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .ggf-btn:disabled {
@@ -463,6 +509,9 @@ export const PANEL_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   transition: opacity 0.14s ease, border-color 0.14s ease;
 }
 

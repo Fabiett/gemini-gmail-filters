@@ -318,7 +318,7 @@ export class GmailApiClient {
         }
 
         options.onProgress?.(
-          `Scanning emails (${keptCount}/${targetCount}, ${bySender.size} senders${skippedCount > 0 ? `, ${skippedCount} skipped` : ''})...`
+          `Scanning ${keptCount}/${targetCount} (${bySender.size} senders)...`
         );
 
         if (i + batchSize < pageIds.length && keptCount < targetCount) {
@@ -380,9 +380,7 @@ export class GmailApiClient {
       );
 
       profiled += batchSenders.length;
-      options.onProgress?.(
-        `Profiling senders (${profiled}/${sendersToBackfill.length})...`
-      );
+      options.onProgress?.(`Profiling ${profiled}/${sendersToBackfill.length} senders...`);
       if (i + senderBatchSize < sendersToBackfill.length) {
         await new Promise((r) => setTimeout(r, 380));
       }

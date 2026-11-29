@@ -206,6 +206,11 @@ export type ExtensionMessage =
       customInstructions?: string;
     }
   | {
+      type: 'REFINE_REFACTOR';
+      currentActions: ProposedRefactorAction[];
+      refinementPrompt: string;
+    }
+  | {
       type: 'APPLY_REFACTOR_ACTION';
       action: ProposedRefactorAction;
     }

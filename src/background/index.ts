@@ -17,6 +17,7 @@ import {
   generateLabelingRules,
   generateRefactorSuggestions,
   refineLabelingRules,
+  refineRefactorSuggestions,
 } from './gemini-api';
 import { GmailApiClient, GmailAuthError } from './gmail-api';
 import {
@@ -129,9 +130,7 @@ async function handleMessage(
           10
         );
 
-        onProgress?.(
-          `Asking Gemini to analyze ${senderProfiles.length} sender profile(s) (${collected.emails.length} emails)...`
-        );
+        onProgress?.(`Analyzing ${senderProfiles.length} senders with Gemini...`);
         const geminiResult = await generateLabelingRules({
           apiKey: settings.geminiApiKey,
           model: settings.geminiModel,
@@ -242,6 +241,48 @@ async function handleMessage(
           existingFilterCount: existingFilters.length,
           summary: refactor.summary,
           actions: refactor.actions,
+        };
+        return result;
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    case 'REFINE_REFACTOR': {
+      const settings = await loadSettings();
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+      if (!settings.geminiApiKey) {
+        throw new Error('Please add your Gemini API key in Settings first.');
+      }
+
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        onProgress?.('Refining refactor proposals...');
+        const [existingLabels, existingFilters] = await Promise.all([
+          gmail.listLabels(),
+          gmail.listFilters(),
+        ]);
+
+        const refined = await refineRefactorSuggestions({
+          apiKey: settings.geminiApiKey,
+          model: settings.geminiModel,
+          currentActions: message.currentActions,
+          refinementPrompt: message.refinementPrompt,
+          existingLabels,
+          existingFilters,
+        });
+
+        const result: RefactorAnalysisResult = {
+          existingLabelCount: existingLabels.filter((l) => l.type === 'user').length,
+          existingFilterCount: existingFilters.length,
+          summary: refined.summary,
+          actions: refined.actions,
         };
         return result;
       } catch (err) {

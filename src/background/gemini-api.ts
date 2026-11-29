@@ -644,6 +644,146 @@ export async function generateRefactorSuggestions(
   };
 }
 
+export async function refineRefactorSuggestions(
+  input: {
+    apiKey: string;
+    model: string;
+    currentActions: ProposedRefactorAction[];
+    refinementPrompt: string;
+    existingLabels: GmailLabel[];
+    existingFilters: GmailFilter[];
+  },
+  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
+): Promise<GeminiRefactorOutput> {
+  if (!input.apiKey.trim()) {
+    throw new Error('Please configure your Gemini API key in Settings first.');
+  }
+  if (!input.refinementPrompt.trim()) {
+    throw new Error('Please enter instructions for how you want to modify the refactor proposals.');
+  }
+
+  const basePrompt = buildRefactorPrompt({
+    existingLabels: input.existingLabels,
+    existingFilters: input.existingFilters,
+  });
+
+  const prompt = [
+    basePrompt,
+    '',
+    `Current Proposed Refactors (${input.currentActions.length}):`,
+    JSON.stringify(
+      input.currentActions.map((a) => ({
+        type: a.type,
+        title: a.title,
+        reasoning: a.reasoning,
+        sourceLabelName: a.sourceLabelName,
+        targetLabelName: a.targetLabelName,
+        filterId: a.filterId,
+        newCriteria: a.newCriteria,
+        newActions: a.newActions,
+      }))
+    ),
+    '',
+    `User Refinement Request:\n${input.refinementPrompt.trim()}`,
+    '',
+    'Update, rename, add, or remove proposals to match the User Refinement Request and return the complete updated list.',
+  ].join('\n');
+
+  const model = input.model.trim() || 'gemini-3.8-flash';
+  const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey.trim())}`;
+
+  const response = await fetchFn(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.2,
+        responseMimeType: 'application/json',
+        responseSchema: REFACTOR_RESPONSE_SCHEMA,
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const errBody = (await response.json()) as { error?: { message?: string } };
+      if (errBody?.error?.message) detail = errBody.error.message;
+    } catch {
+      // Ignore parse errors
+    }
+    throw new Error(`Gemini API error: ${detail}`);
+  }
+
+  const data = (await response.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!rawText) {
+    throw new Error('Gemini returned an empty response.');
+  }
+
+  let parsed: { summary?: string; actions?: Array<Partial<ProposedRefactorAction>> };
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('Gemini returned invalid JSON for refined refactor suggestions.');
+  }
+
+  const actions: ProposedRefactorAction[] = (parsed.actions ?? [])
+    .map((a, idx): ProposedRefactorAction => ({
+      id: `refactor-${Date.now()}-${idx + 1}`,
+      type:
+        a.type === 'rename_label' ||
+        a.type === 'merge_labels' ||
+        a.type === 'update_filter' ||
+        a.type === 'delete_filter'
+          ? a.type
+          : 'rename_label',
+      title: (a.title || `Refactor ${idx + 1}`).trim(),
+      reasoning: (a.reasoning || '').trim(),
+      sourceLabelName: a.sourceLabelName ? sanitizeLabelName(a.sourceLabelName) : undefined,
+      targetLabelName: a.targetLabelName ? sanitizeLabelName(a.targetLabelName) : undefined,
+      filterId: a.filterId?.trim() || undefined,
+      newCriteria: a.newCriteria
+        ? {
+            from: a.newCriteria.from?.trim() || undefined,
+            to: a.newCriteria.to?.trim() || undefined,
+            subject: a.newCriteria.subject?.trim() || undefined,
+            query: a.newCriteria.query?.trim() || undefined,
+            negatedQuery: a.newCriteria.negatedQuery?.trim() || undefined,
+            hasAttachment: Boolean(a.newCriteria.hasAttachment),
+          }
+        : undefined,
+      newActions: a.newActions?.labelName
+        ? {
+            labelName: sanitizeLabelName(a.newActions.labelName),
+            archive: Boolean(a.newActions.archive),
+            markRead: Boolean(a.newActions.markRead),
+            star: Boolean(a.newActions.star),
+            neverSpam: Boolean(a.newActions.neverSpam),
+          }
+        : undefined,
+      selected: true,
+    }))
+    .filter((a) => {
+      if (a.type === 'rename_label' || a.type === 'merge_labels') {
+        return Boolean(a.sourceLabelName && a.targetLabelName);
+      }
+      if (a.type === 'delete_filter') return Boolean(a.filterId);
+      if (a.type === 'update_filter') {
+        return Boolean(a.filterId && a.newCriteria && a.newActions?.labelName);
+      }
+      return false;
+    });
+
+  return {
+    summary: (parsed.summary || `Updated ${actions.length} refactor proposal(s).`).trim(),
+    actions,
+  };
+}
+
 export async function refineLabelingRules(
   input: GeminiRuleRefinementInput,
   fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
