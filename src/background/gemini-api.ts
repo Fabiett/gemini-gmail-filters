@@ -3,9 +3,13 @@ import {
   EmailSummary,
   GmailFilter,
   GmailLabel,
+  LabelSenderNotesMap,
   ProposedLabelRule,
   ProposedRefactorAction,
+  SenderNote,
+  SenderProfile,
 } from '../shared/types';
+import { buildSenderProfiles } from './sender-profiler';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
@@ -13,8 +17,10 @@ export interface GeminiRuleGenerationInput {
   apiKey: string;
   model: string;
   emails: EmailSummary[];
+  senderProfiles?: SenderProfile[];
   existingLabels: GmailLabel[];
   existingFilters: GmailFilter[];
+  existingLabelNotes?: LabelSenderNotesMap;
   customInstructions?: string;
 }
 
@@ -78,8 +84,20 @@ const RESPONSE_SCHEMA = {
             items: { type: 'STRING' },
             description: 'Up to 3 example subject lines from the provided emails that this rule would match.',
           },
+          senderNotes: {
+            type: 'ARRAY',
+            description: 'Concise few-word note (3-8 words) per exact sender explaining why that sender is categorized under this label.',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                sender: { type: 'STRING', description: 'Exact sender email address.' },
+                note: { type: 'STRING', description: 'Very brief 3-8 word explanation of why this sender belongs in this label.' },
+              },
+              required: ['sender', 'note'],
+            },
+          },
         },
-        required: ['title', 'reasoning', 'confidence', 'criteria', 'actions', 'matchedSubjects'],
+        required: ['title', 'reasoning', 'confidence', 'criteria', 'actions', 'matchedSubjects', 'senderNotes'],
       },
     },
   },
@@ -118,34 +136,35 @@ export function buildGeminiPrompt(input: Omit<GeminiRuleGenerationInput, 'apiKey
     };
   });
 
-  const emailDigest = input.emails.map((e) => {
-    const currentUserLabels = e.labelIds
-      .filter((id) => userLabelIdSet.has(id))
-      .map((id) => labelIdToName.get(id) ?? id);
+  const profiles =
+    input.senderProfiles && input.senderProfiles.length > 0
+      ? input.senderProfiles
+      : buildSenderProfiles(input.emails, labelIdToName, userLabelIdSet, 10);
 
-    return {
-      from: e.from,
-      to: e.to,
-      subject: e.subject,
-      snippet: e.snippet.slice(0, 160),
-      listId: e.listId,
-      hasAttachment: e.hasAttachment,
-      ...(currentUserLabels.length > 0 ? { currentLabels: currentUserLabels } : {}),
-    };
-  });
+  const labelNotesDigest =
+    input.existingLabelNotes && Object.keys(input.existingLabelNotes).length > 0
+      ? Object.fromEntries(
+          Object.entries(input.existingLabelNotes).map(([label, senders]) => [
+            label,
+            Object.fromEntries(Object.entries(senders).map(([s, meta]) => [s, meta.note])),
+          ])
+        )
+      : null;
 
   const sections = [
     'You are an expert Gmail organization assistant.',
-    'Analyze the user\'s existing labels, existing filter rules, and recent emails to propose practical, high-precision Gmail filter rules that integrate seamlessly with their current setup.',
+    'Analyze the user\'s existing labels, existing filter rules, saved label notes, and sender-profiled emails to propose practical, high-precision Gmail filter rules.',
     '',
     'Guidelines:',
-    '- FIRST study the Existing User Labels, Existing Filter Rules, and any currentLabels already applied to recent emails so you understand the user\'s taxonomy, naming style, language, and hierarchy.',
-    '- Strongly prefer reusing an existing user label (exact name) or nesting under an existing parent label (e.g. "ExistingParent/Subcategory") when it fits, rather than creating redundant or conflicting top-level labels.',
-    '- NEVER propose a rule that duplicates or overlaps an existing filter rule for the same sender/domain/query.',
-    '- Match the naming style and language of the user\'s existing labels when creating any new label.',
-    '- Prefer durable, generalizable criteria (domains like "@stripe.com", List-Id via query, or clear sender patterns) rather than overly narrow one-off subjects.',
-    '- Only set archive=true for low-urgency automated emails (newsletters, receipts, CI alerts) unless the user\'s existing rules or preferences indicate otherwise.',
-    '- Propose between 2 and 8 high-value rules (or fewer if the sample is very small or already well-covered by existing filters).',
+    '- Emails are grouped into Sender Profiles by EXACT sender email address (not domain), with up to 5-10 representative emails per sender and a content coherence rating (high/medium/low).',
+    '- FIRST study Existing User Labels, Saved Label Notes, and Existing Filter Rules so you understand the user\'s taxonomy, naming style, language, and hierarchy.',
+    '- Strongly prefer reusing an existing user label (exact name) or nesting under an existing parent label when it fits, rather than creating redundant top-level labels.',
+    '- NEVER propose a rule that duplicates or overlaps an existing filter rule.',
+    '- For senders with HIGH or MEDIUM content coherence, prefer exact sender email matching (`from: "exact@sender.com"` or OR-separated exact senders like `"a@x.com OR b@y.com"`) rather than broad domain wildcards.',
+    '- For senders with LOW content coherence (mixed topics from the same address), either add specific `subject` / `query` keywords to isolate one coherent stream, or skip creating a broad sender-only rule.',
+    '- For EVERY rule, populate `senderNotes` with a concise 3-8 word note per exact sender explaining why that sender belongs in that label.',
+    '- Only set archive=true for low-urgency automated emails (newsletters, receipts, CI alerts) unless user preferences indicate otherwise.',
+    '- Propose between 2 and 8 high-value rules (or fewer if the sample is very small or already well-covered).',
   ];
 
   if (input.customInstructions?.trim()) {
@@ -157,11 +176,14 @@ export function buildGeminiPrompt(input: Omit<GeminiRuleGenerationInput, 'apiKey
     `Existing User Labels (${userLabels.length}):`,
     userLabels.length > 0 ? userLabels.join(', ') : '(none)',
     '',
+    `Saved Label Sender Notes:`,
+    labelNotesDigest ? JSON.stringify(labelNotesDigest) : '(none)',
+    '',
     `Existing Filter Rules (${filterDigest.length}, with resolved label names):`,
     filterDigest.length > 0 ? JSON.stringify(filterDigest) : '(none)',
     '',
-    `Recent Emails to Analyze (${emailDigest.length}):`,
-    JSON.stringify(emailDigest)
+    `Sender Profiles (${profiles.length} exact senders, 1-10 emails each):`,
+    JSON.stringify(profiles)
   );
 
   return sections.join('\n');
@@ -326,6 +348,18 @@ async function callGeminiForRules(
         },
         matchedSubjects: Array.isArray(r.matchedSubjects)
           ? r.matchedSubjects.filter((s): s is string => typeof s === 'string').slice(0, 4)
+          : [],
+        senderNotes: Array.isArray(r.senderNotes)
+          ? r.senderNotes
+              .filter(
+                (n): n is SenderNote =>
+                  Boolean(n && typeof n.sender === 'string' && typeof n.note === 'string')
+              )
+              .map((n) => ({
+                sender: n.sender.trim().toLowerCase(),
+                note: n.note.trim().slice(0, 120),
+              }))
+              .filter((n) => n.sender && n.note)
           : [],
         reusesExistingLabel: existingLabelNameSet.has(labelName.toLowerCase()),
         selected: true,

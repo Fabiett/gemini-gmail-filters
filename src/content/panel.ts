@@ -7,6 +7,7 @@ import {
   AuthStatus,
   DEFAULT_SETTINGS,
   ExtensionSettings,
+  LabelSenderNotesMap,
   ProposedLabelRule,
   ProposedRefactorAction,
   RefactorAnalysisResult,
@@ -86,6 +87,7 @@ export class GmailFilterPanel {
   private successBanner: string | null = null;
   private analysis: AnalysisResult | null = null;
   private refactorAnalysis: RefactorAnalysisResult | null = null;
+  private labelNotes: LabelSenderNotesMap = {};
 
   constructor(options: PanelOptions = {}) {
     this.doc = options.doc ?? document;
@@ -162,6 +164,14 @@ export class GmailFilterPanel {
       ]);
       this.settings = settings;
       this.authStatus = auth;
+      try {
+        const notes = await this.callBg<LabelSenderNotesMap>({ type: 'GET_LABEL_NOTES' });
+        if (notes && typeof notes === 'object') {
+          this.labelNotes = notes;
+        }
+      } catch {
+        // Non-fatal in minimal test mocks
+      }
       if (!auth.hasClientId || !auth.hasGeminiKey) {
         this.activeView = 'settings';
       }
@@ -854,7 +864,15 @@ export class GmailFilterPanel {
     if (this.analysis) {
       const summaryBanner = this.doc.createElement('div');
       summaryBanner.className = 'ggf-banner ggf-banner-info';
-      summaryBanner.textContent = `${this.analysis.summary} (Analyzed ${this.analysis.analyzedCount} emails, ${this.analysis.existingLabelCount} labels, ${this.analysis.existingFilterCount} filters)`;
+      const senderPart =
+        typeof this.analysis.senderCount === 'number'
+          ? ` across ${this.analysis.senderCount} senders`
+          : '';
+      const skippedPart =
+        this.analysis.skippedCount && this.analysis.skippedCount > 0
+          ? `, ${this.analysis.skippedCount} skipped`
+          : '';
+      summaryBanner.textContent = `${this.analysis.summary} (Analyzed ${this.analysis.analyzedCount} emails${senderPart}${skippedPart}; ${this.analysis.existingLabelCount} labels, ${this.analysis.existingFilterCount} filters)`;
       frag.appendChild(summaryBanner);
 
       if (this.analysis.rules.length === 0) {
@@ -1078,6 +1096,17 @@ export class GmailFilterPanel {
 
     card.append(header, reasoning, chips, labelRow, toggles);
 
+    if (rule.senderNotes && rule.senderNotes.length > 0) {
+      const notesList = this.doc.createElement('ul');
+      notesList.className = 'ggf-subjects';
+      for (const sn of rule.senderNotes.slice(0, 4)) {
+        const li = this.doc.createElement('li');
+        li.textContent = `${sn.sender} — ${sn.note}`;
+        notesList.appendChild(li);
+      }
+      card.appendChild(notesList);
+    }
+
     if (rule.matchedSubjects.length > 0) {
       const ul = this.doc.createElement('ul');
       ul.className = 'ggf-subjects';
@@ -1168,6 +1197,34 @@ export class GmailFilterPanel {
 
     card.append(desc, instrField, analyzeBtn);
     frag.appendChild(card);
+
+    const savedLabels = Object.entries(this.labelNotes).filter(
+      ([, senders]) => Object.keys(senders).length > 0
+    );
+    if (savedLabels.length > 0) {
+      const notesCard = this.doc.createElement('div');
+      notesCard.className = 'ggf-card';
+      const heading = this.doc.createElement('p');
+      heading.className = 'ggf-section-label';
+      heading.textContent = 'Saved Sender Notes per Label';
+      notesCard.appendChild(heading);
+
+      for (const [labelName, senders] of savedLabels) {
+        const labelHeading = this.doc.createElement('div');
+        labelHeading.style.fontWeight = '500';
+        labelHeading.style.fontSize = '12px';
+        labelHeading.textContent = labelName;
+        const ul = this.doc.createElement('ul');
+        ul.className = 'ggf-subjects';
+        for (const [sender, meta] of Object.entries(senders)) {
+          const li = this.doc.createElement('li');
+          li.textContent = `${sender} — ${meta.note}`;
+          ul.appendChild(li);
+        }
+        notesCard.append(labelHeading, ul);
+      }
+      frag.appendChild(notesCard);
+    }
 
     if (this.loading && !this.refactorAnalysis) {
       for (let i = 0; i < 2; i++) {

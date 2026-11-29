@@ -1,7 +1,14 @@
-import { DEFAULT_SETTINGS, ExtensionSettings, OAuthTokenData } from './types';
+import {
+  DEFAULT_SETTINGS,
+  ExtensionSettings,
+  LabelSenderNotesMap,
+  OAuthTokenData,
+  SenderNote,
+} from './types';
 
 const SETTINGS_KEY = 'ggf_settings';
 const TOKEN_KEY = 'ggf_oauth_token';
+const LABEL_NOTES_KEY = 'ggf_label_notes';
 
 export interface StorageLike {
   get(keys: string | string[]): Promise<Record<string, unknown>>;
@@ -67,6 +74,41 @@ export async function saveOAuthToken(
 
 export async function clearOAuthToken(storage: StorageLike = getBrowserStorage()): Promise<void> {
   await storage.remove(TOKEN_KEY);
+}
+
+export async function loadLabelNotes(
+  storage: StorageLike = getBrowserStorage()
+): Promise<LabelSenderNotesMap> {
+  const result = await storage.get(LABEL_NOTES_KEY);
+  const raw = result[LABEL_NOTES_KEY] as LabelSenderNotesMap | undefined;
+  return raw && typeof raw === 'object' ? raw : {};
+}
+
+export async function saveLabelSenderNotes(
+  labelName: string,
+  notes: SenderNote[],
+  storage: StorageLike = getBrowserStorage()
+): Promise<LabelSenderNotesMap> {
+  const cleanLabel = labelName.trim();
+  if (!cleanLabel || notes.length === 0) {
+    return loadLabelNotes(storage);
+  }
+  const existing = await loadLabelNotes(storage);
+  const labelBucket = { ...(existing[cleanLabel] ?? {}) };
+  const now = Date.now();
+  for (const item of notes) {
+    const sender = item.sender.trim().toLowerCase();
+    const note = item.note.trim().slice(0, 120);
+    if (sender && note) {
+      labelBucket[sender] = { note, updatedAt: now };
+    }
+  }
+  const updated: LabelSenderNotesMap = {
+    ...existing,
+    [cleanLabel]: labelBucket,
+  };
+  await storage.set({ [LABEL_NOTES_KEY]: updated });
+  return updated;
 }
 
 function clampMaxEmails(n: number): number {

@@ -1,4 +1,9 @@
-import { loadSettings, saveSettings } from '../shared/storage';
+import {
+  loadLabelNotes,
+  loadSettings,
+  saveLabelSenderNotes,
+  saveSettings,
+} from '../shared/storage';
 import {
   AnalysisResult,
   ApplyRefactorResult,
@@ -20,6 +25,7 @@ import {
   signInWithGoogle,
   signOutFromGoogle,
 } from './oauth';
+import { buildSenderProfiles } from './sender-profiler';
 
 async function getAuthStatus(): Promise<AuthStatus> {
   const [settings, token] = await Promise.all([loadSettings(), getValidAccessToken()]);
@@ -44,6 +50,10 @@ async function handleMessage(
 
     case 'SAVE_SETTINGS': {
       return saveSettings(message.settings);
+    }
+
+    case 'GET_LABEL_NOTES': {
+      return loadLabelNotes();
     }
 
     case 'GET_AUTH_STATUS': {
@@ -88,29 +98,48 @@ async function handleMessage(
           : rawQuery;
 
       try {
-        onProgress?.('Reading labels, filters & unlabeled emails...');
-        const [fetchedEmails, existingLabels, existingFilters] = await Promise.all([
-          gmail.listRecentMessages(maxEmails, effectiveQuery, (fetched, total) => {
-            onProgress?.(`Fetching unlabeled emails (${fetched}/${total})...`);
-          }),
+        onProgress?.('Reading labels & existing filters...');
+        const [existingLabels, existingFilters, existingLabelNotes] = await Promise.all([
           gmail.listLabels(),
           gmail.listFilters(),
+          loadLabelNotes(),
         ]);
 
+        const labelIdToName = new Map<string, string>();
+        for (const l of existingLabels) {
+          labelIdToName.set(l.id, l.name);
+        }
         const userLabelIds = new Set(
           existingLabels.filter((l) => l.type === 'user').map((l) => l.id)
         );
-        const emails = skipLabeled
-          ? fetchedEmails.filter((e) => !e.labelIds.some((id) => userLabelIds.has(id)))
-          : fetchedEmails;
 
-        onProgress?.(`Asking Gemini to analyze ${emails.length} emails...`);
+        const collected = await gmail.collectSenderProfiledEmails({
+          maxEmails,
+          query: effectiveQuery,
+          skipUserLabelIds: skipLabeled ? userLabelIds : undefined,
+          minPerSender: 5,
+          maxPerSender: 10,
+          onProgress,
+        });
+
+        const senderProfiles = buildSenderProfiles(
+          collected.emails,
+          labelIdToName,
+          userLabelIds,
+          10
+        );
+
+        onProgress?.(
+          `Asking Gemini to analyze ${senderProfiles.length} sender profile(s) (${collected.emails.length} emails)...`
+        );
         const geminiResult = await generateLabelingRules({
           apiKey: settings.geminiApiKey,
           model: settings.geminiModel,
-          emails,
+          emails: collected.emails,
+          senderProfiles,
           existingLabels,
           existingFilters,
+          existingLabelNotes,
           customInstructions: message.options?.customInstructions ?? settings.customInstructions,
         });
 
@@ -119,7 +148,9 @@ async function handleMessage(
           .map((l) => l.name);
 
         const result: AnalysisResult = {
-          analyzedCount: emails.length,
+          analyzedCount: collected.emails.length,
+          senderCount: collected.senderCount,
+          skippedCount: collected.skippedCount,
           existingLabelCount: userLabelNames.length,
           existingFilterCount: existingFilters.length,
           existingLabelNames: userLabelNames,
@@ -270,9 +301,13 @@ async function handleMessage(
 
       const gmail = new GmailApiClient(token.accessToken);
       try {
-        return await gmail.applyRule(message.rule, {
+        const result = await gmail.applyRule(message.rule, {
           applyRetroactively: Boolean(message.applyRetroactively),
         });
+        if (message.rule.senderNotes && message.rule.senderNotes.length > 0) {
+          await saveLabelSenderNotes(result.labelName, message.rule.senderNotes);
+        }
+        return result;
       } catch (err) {
         if (err instanceof GmailAuthError) {
           await signOutFromGoogle();
@@ -298,6 +333,9 @@ async function handleMessage(
           });
           if (res.labelCreated) {
             existingLabels.push({ id: res.labelId, name: res.labelName, type: 'user' });
+          }
+          if (rule.senderNotes && rule.senderNotes.length > 0) {
+            await saveLabelSenderNotes(res.labelName, rule.senderNotes);
           }
           results.push(res);
         }

@@ -60,6 +60,32 @@ export interface EmailSummary {
   hasAttachment: boolean;
 }
 
+export interface SenderProfile {
+  senderEmail: string;
+  displayName: string;
+  emailCount: number;
+  coherence: 'high' | 'medium' | 'low';
+  coherenceScore: number;
+  commonTerms: string[];
+  hasListId: boolean;
+  currentLabels: string[];
+  samples: Array<{
+    subject: string;
+    snippet: string;
+    hasAttachment: boolean;
+  }>;
+}
+
+export interface SenderNote {
+  sender: string;
+  note: string;
+}
+
+export type LabelSenderNotesMap = Record<
+  string,
+  Record<string, { note: string; updatedAt: number }>
+>;
+
 export interface RuleCriteria {
   from?: string;
   to?: string;
@@ -85,6 +111,7 @@ export interface ProposedLabelRule {
   criteria: RuleCriteria;
   actions: RuleActions;
   matchedSubjects: string[];
+  senderNotes?: SenderNote[];
   reusesExistingLabel?: boolean;
   selected?: boolean;
   applied?: boolean;
@@ -94,6 +121,8 @@ export interface ProposedLabelRule {
 
 export interface AnalysisResult {
   analyzedCount: number;
+  senderCount?: number;
+  skippedCount?: number;
   existingLabelCount: number;
   existingFilterCount: number;
   existingLabelNames?: string[];
@@ -154,6 +183,7 @@ export interface AuthStatus {
 export type ExtensionMessage =
   | { type: 'GET_SETTINGS' }
   | { type: 'SAVE_SETTINGS'; settings: Partial<ExtensionSettings> }
+  | { type: 'GET_LABEL_NOTES' }
   | { type: 'GET_AUTH_STATUS' }
   | { type: 'SIGN_IN' }
   | { type: 'SIGN_OUT' }

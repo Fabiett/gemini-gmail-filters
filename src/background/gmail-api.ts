@@ -9,6 +9,7 @@ import {
   ProposedLabelRule,
   ProposedRefactorAction,
 } from '../shared/types';
+import { extractSenderEmail } from './sender-profiler';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
@@ -187,6 +188,174 @@ export class GmailApiClient {
     }
 
     return results;
+  }
+
+  /**
+   * Sender-profiled mail gathering:
+   * 1. Scans messages in scope up to `maxEmails` kept emails, capping each exact
+   *    sender address at `maxPerSender` (default 10) — skipping extra emails from
+   *    saturated senders and moving on to the next message.
+   * 2. Backfills every discovered sender with fewer than `minPerSender` (default 5)
+   *    emails by querying `from:<exactSender>` so Gemini can evaluate content
+   *    coherence per sender (if fewer than 5 exist, keeps what's available).
+   */
+  async collectSenderProfiledEmails(options: {
+    maxEmails: number;
+    query?: string;
+    skipUserLabelIds?: Set<string>;
+    minPerSender?: number;
+    maxPerSender?: number;
+    onProgress?: (text: string) => void;
+  }): Promise<{
+    emails: EmailSummary[];
+    senderCount: number;
+    skippedCount: number;
+  }> {
+    const targetCount = Math.max(1, Math.min(500, Math.round(options.maxEmails)));
+    const minPerSender = Math.max(1, options.minPerSender ?? 5);
+    const maxPerSender = Math.max(minPerSender, options.maxPerSender ?? 10);
+    const maxScannedCap = Math.min(2000, targetCount * 4);
+
+    const bySender = new Map<string, EmailSummary[]>();
+    const seenIds = new Set<string>();
+    let keptCount = 0;
+    let skippedCount = 0;
+    let scannedCount = 0;
+    let pageToken: string | undefined;
+
+    // Phase 1: Scan scope with max 10 emails per exact sender
+    while (keptCount < targetCount && scannedCount < maxScannedCap) {
+      const pageSize = Math.min(100, maxScannedCap - scannedCount);
+      const params = new URLSearchParams({ maxResults: String(pageSize) });
+      if (options.query?.trim()) {
+        params.set('q', options.query.trim());
+      }
+      if (pageToken) {
+        params.set('pageToken', pageToken);
+      }
+
+      const listRes = await this.request<
+        { messages?: Array<{ id: string; threadId: string }>; nextPageToken?: string } | undefined
+      >(`/messages?${params.toString()}`);
+
+      const pageIds = (listRes?.messages ?? []).map((m) => m.id).filter((id) => !seenIds.has(id));
+      if (pageIds.length === 0) break;
+
+      const batchSize = 20;
+      for (let i = 0; i < pageIds.length && keptCount < targetCount; i += batchSize) {
+        const batch = pageIds.slice(i, i + batchSize);
+        const fetched = await Promise.all(
+          batch.map((id) =>
+            this.request<RawGmailMessage>(
+              `/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Id`
+            )
+          )
+        );
+
+        for (const raw of fetched) {
+          seenIds.add(raw.id);
+          scannedCount++;
+          const summary = parseMessageMetadata(raw);
+
+          if (
+            options.skipUserLabelIds &&
+            summary.labelIds.some((id) => options.skipUserLabelIds!.has(id))
+          ) {
+            skippedCount++;
+            continue;
+          }
+
+          const sender = extractSenderEmail(summary.from);
+          const bucket = bySender.get(sender) ?? [];
+          if (bucket.length >= maxPerSender) {
+            skippedCount++;
+            continue;
+          }
+
+          bucket.push(summary);
+          bySender.set(sender, bucket);
+          keptCount++;
+          if (keptCount >= targetCount) break;
+        }
+
+        options.onProgress?.(
+          `Scanning emails (${keptCount}/${targetCount}, ${bySender.size} senders${skippedCount > 0 ? `, ${skippedCount} skipped` : ''})...`
+        );
+
+        if (i + batchSize < pageIds.length && keptCount < targetCount) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+
+      pageToken = listRes?.nextPageToken;
+      if (!pageToken) break;
+    }
+
+    // Phase 2: Ensure each discovered sender has at least `minPerSender` (5) emails if available
+    const sendersToBackfill = Array.from(bySender.entries())
+      .filter(([, list]) => list.length < minPerSender)
+      .map(([sender]) => sender);
+
+    const senderBatchSize = 5;
+    let profiled = 0;
+    for (let i = 0; i < sendersToBackfill.length; i += senderBatchSize) {
+      const batchSenders = sendersToBackfill.slice(i, i + senderBatchSize);
+      await Promise.all(
+        batchSenders.map(async (sender) => {
+          const bucket = bySender.get(sender)!;
+          const existingIds = new Set(bucket.map((e) => e.id));
+          const needed = minPerSender - bucket.length;
+          if (needed <= 0) return;
+
+          const params = new URLSearchParams({
+            maxResults: String(minPerSender + 2),
+            q: `from:${sender}`,
+          });
+          const listRes = await this.request<
+            { messages?: Array<{ id: string }> } | undefined
+          >(`/messages?${params.toString()}`);
+
+          const extraIds = (listRes?.messages ?? [])
+            .map((m) => m.id)
+            .filter((id) => !existingIds.has(id))
+            .slice(0, needed);
+
+          if (extraIds.length === 0) return;
+
+          const extraRaw = await Promise.all(
+            extraIds.map((id) =>
+              this.request<RawGmailMessage>(
+                `/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Id`
+              )
+            )
+          );
+          for (const raw of extraRaw) {
+            if (bucket.length < maxPerSender) {
+              bucket.push(parseMessageMetadata(raw));
+            }
+          }
+        })
+      );
+
+      profiled += batchSenders.length;
+      options.onProgress?.(
+        `Profiling senders (${profiled}/${sendersToBackfill.length})...`
+      );
+      if (i + senderBatchSize < sendersToBackfill.length) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+
+    const allEmails: EmailSummary[] = [];
+    for (const bucket of bySender.values()) {
+      allEmails.push(...bucket);
+    }
+
+    return {
+      emails: allEmails,
+      senderCount: bySender.size,
+      skippedCount,
+    };
   }
 
   async createFilter(rule: ProposedLabelRule, labelId: string): Promise<GmailFilter> {
