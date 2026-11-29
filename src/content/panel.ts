@@ -8,6 +8,8 @@ import {
   DEFAULT_SETTINGS,
   ExtensionSettings,
   GmailLabel,
+  InboxAlignmentPreview,
+  InboxAlignmentResult,
   LabelDescriptionsMap,
   LabelSenderNotesMap,
   ProposedLabelDescription,
@@ -100,6 +102,10 @@ export class GmailFilterPanel {
   private descApplyRename = true;
   private proposedDescriptions: ProposedLabelDescription[] = [];
   private generatingDesc = false;
+  private alignSkipLabelsInput = 'Promotions, Newsletters';
+  private alignDaysInput = 30;
+  private alignmentPreview: InboxAlignmentPreview | null = null;
+  private aligningInbox = false;
   private coherenceReviews = new Map<
     string,
     {
@@ -896,6 +902,66 @@ export class GmailFilterPanel {
     this.render();
   }
 
+  private async handlePreviewInboxAlignment(): Promise<void> {
+    this.aligningInbox = true;
+    this.loadingMessage = 'Checking filters & archived emails...';
+    this.errorBanner = null;
+    this.successBanner = null;
+    this.render();
+
+    try {
+      const skipInboxLabels = this.alignSkipLabelsInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      this.alignmentPreview = await sendLongExtensionMessage<InboxAlignmentPreview>(
+        {
+          type: 'PREVIEW_INBOX_ALIGNMENT',
+          skipInboxLabels,
+          days: this.alignDaysInput,
+        },
+        { runtime: this.runtime }
+      );
+      this.successBanner = `Dry run complete: ${this.alignmentPreview.filtersToUpdate.length} filter(s), ${this.alignmentPreview.totalMessagesToRestore} email(s), ${this.alignmentPreview.descriptionsToUpdate.length} description(s).`;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.aligningInbox = false;
+      this.loadingMessage = '';
+      this.render();
+    }
+  }
+
+  private async handleApplyInboxAlignment(): Promise<void> {
+    if (!this.alignmentPreview) return;
+    this.aligningInbox = true;
+    this.loadingMessage = 'Applying inbox alignment...';
+    this.errorBanner = null;
+    this.successBanner = null;
+    this.render();
+
+    try {
+      const result = await sendLongExtensionMessage<InboxAlignmentResult>(
+        {
+          type: 'APPLY_INBOX_ALIGNMENT',
+          skipInboxLabels: this.alignmentPreview.skipInboxLabels,
+          days: this.alignmentPreview.days,
+        },
+        { runtime: this.runtime }
+      );
+      this.labelDescriptions = result.labelDescriptions;
+      this.writePageLabelDescriptions(this.labelDescriptions);
+      this.alignmentPreview = null;
+      this.successBanner = `Aligned ${result.updatedFiltersCount} filter(s), restored ${result.restoredMessagesCount} email(s) to Inbox, updated ${result.updatedDescriptionsCount} label description(s).`;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.aligningInbox = false;
+      this.loadingMessage = '';
+      this.render();
+    }
+  }
+
   private handleExportXml(): void {
     if (!this.analysis || this.analysis.rules.length === 0) return;
     const xml = exportRulesToGmailXml(this.analysis.rules);
@@ -1046,7 +1112,13 @@ export class GmailFilterPanel {
     actions.append(settingsBtn, closeBtn);
     header.append(left, actions);
 
-    if (this.loading || this.refining || this.generatingDesc || this.applyingRuleId) {
+    if (
+      this.loading ||
+      this.refining ||
+      this.generatingDesc ||
+      this.applyingRuleId ||
+      this.aligningInbox
+    ) {
       const track = this.doc.createElement('div');
       track.className = 'ggf-progress-track';
       track.setAttribute('role', 'progressbar');
@@ -2496,6 +2568,124 @@ export class GmailFilterPanel {
       }
     }
     memoryCard.appendChild(senderDetails);
+
+    // Collapsible Inbox & Filter Alignment utility (dry-run preview first, safe for real inboxes)
+    const alignDetails = this.doc.createElement('details');
+    alignDetails.className = 'ggf-details';
+    alignDetails.dataset.testid = 'settings-inbox-alignment';
+    if (this.alignmentPreview) {
+      alignDetails.open = true;
+    }
+    const alignSummary = this.doc.createElement('summary');
+    alignSummary.textContent = 'Align Existing Filters & Inbox (Dry Run)';
+    alignDetails.appendChild(alignSummary);
+
+    const alignBody = this.doc.createElement('div');
+    alignBody.style.display = 'flex';
+    alignBody.style.flexDirection = 'column';
+    alignBody.style.gap = '8px';
+    alignBody.style.marginTop = '8px';
+
+    const skipField = this.doc.createElement('div');
+    skipField.className = 'ggf-field';
+    const skipLbl = this.doc.createElement('label');
+    skipLbl.textContent = 'Labels that should STILL Skip Inbox (comma-separated)';
+    const skipInp = this.doc.createElement('input');
+    skipInp.type = 'text';
+    skipInp.className = 'ggf-input';
+    skipInp.value = this.alignSkipLabelsInput;
+    skipInp.disabled = this.aligningInbox;
+    skipInp.addEventListener('input', () => {
+      this.alignSkipLabelsInput = skipInp.value;
+    });
+    skipField.append(skipLbl, skipInp);
+
+    const daysField = this.doc.createElement('div');
+    daysField.className = 'ggf-field';
+    const daysLbl = this.doc.createElement('label');
+    daysLbl.textContent = 'Restore archived labeled emails from last N days (0 = none)';
+    const daysInp = this.doc.createElement('input');
+    daysInp.type = 'number';
+    daysInp.min = '0';
+    daysInp.max = '365';
+    daysInp.className = 'ggf-input';
+    daysInp.value = String(this.alignDaysInput);
+    daysInp.disabled = this.aligningInbox;
+    daysInp.addEventListener('input', () => {
+      this.alignDaysInput = Math.max(0, Number(daysInp.value) || 0);
+    });
+    daysField.append(daysLbl, daysInp);
+
+    const previewAlignBtn = this.doc.createElement('button');
+    previewAlignBtn.type = 'button';
+    previewAlignBtn.className = 'ggf-btn ggf-btn-tonal ggf-btn-sm';
+    previewAlignBtn.dataset.testid = 'preview-alignment-btn';
+    previewAlignBtn.disabled = this.aligningInbox || !this.authStatus.signedIn;
+    previewAlignBtn.textContent = this.aligningInbox
+      ? this.loadingMessage || 'Checking...'
+      : 'Preview Alignment (Dry Run)';
+    previewAlignBtn.addEventListener('click', () => void this.handlePreviewInboxAlignment());
+
+    alignBody.append(skipField, daysField, previewAlignBtn);
+
+    if (this.alignmentPreview) {
+      const p = this.alignmentPreview;
+      const box = this.doc.createElement('div');
+      box.className = 'ggf-diff-box';
+      box.dataset.testid = 'alignment-preview-box';
+
+      const fSummary = this.doc.createElement('div');
+      fSummary.className = 'ggf-diff-meta';
+      fSummary.textContent = `Filters to update: ${p.filtersToUpdate.length} · Emails to restore to Inbox (last ${p.days}d): ${p.totalMessagesToRestore} · Descriptions to update: ${p.descriptionsToUpdate.length}`;
+      box.appendChild(fSummary);
+
+      if (p.filtersToUpdate.length > 0) {
+        const ul = this.doc.createElement('ul');
+        ul.className = 'ggf-subjects';
+        for (const f of p.filtersToUpdate) {
+          const li = this.doc.createElement('li');
+          const arrow = f.desiredArchive ? 'Keep Inbox → Skip Inbox' : 'Skip Inbox → Keep in Inbox';
+          li.textContent = `[${f.labelNames.join(', ')}] ${arrow} (${f.criteriaSummary})`;
+          ul.appendChild(li);
+        }
+        box.appendChild(ul);
+      }
+
+      if (p.restoreByLabel.length > 0) {
+        const rInfo = this.doc.createElement('div');
+        rInfo.className = 'ggf-help-text';
+        rInfo.textContent =
+          'Restore to Inbox: ' +
+          p.restoreByLabel.map((r) => `${r.labelName} (${r.count})`).join(', ');
+        box.appendChild(rInfo);
+      }
+
+      if (p.descriptionsToUpdate.length > 0) {
+        const dInfo = this.doc.createElement('div');
+        dInfo.className = 'ggf-help-text';
+        dInfo.textContent = `Descriptions to update: ${p.descriptionsToUpdate.join(', ')}`;
+        box.appendChild(dInfo);
+      }
+
+      const hasWork =
+        p.filtersToUpdate.length > 0 ||
+        p.totalMessagesToRestore > 0 ||
+        p.descriptionsToUpdate.length > 0;
+      if (hasWork) {
+        const applyAlignBtn = this.doc.createElement('button');
+        applyAlignBtn.type = 'button';
+        applyAlignBtn.className = 'ggf-btn ggf-btn-primary ggf-btn-sm';
+        applyAlignBtn.dataset.testid = 'apply-alignment-btn';
+        applyAlignBtn.disabled = this.aligningInbox;
+        applyAlignBtn.textContent = 'Confirm & Apply Alignment';
+        applyAlignBtn.addEventListener('click', () => void this.handleApplyInboxAlignment());
+        box.appendChild(applyAlignBtn);
+      }
+      alignBody.appendChild(box);
+    }
+
+    alignDetails.appendChild(alignBody);
+    memoryCard.appendChild(alignDetails);
 
     container.append(geminiCard, oauthCard, memoryCard);
     return container;

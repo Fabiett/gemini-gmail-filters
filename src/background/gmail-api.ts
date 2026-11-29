@@ -483,6 +483,150 @@ export class GmailApiClient {
       retroactiveModifiedCount,
     };
   }
+
+  async computeInboxAlignmentPlan(
+    skipInboxLabels: string[],
+    days: number
+  ): Promise<{
+    filtersToUpdate: Array<{
+      filter: GmailFilter;
+      criteriaSummary: string;
+      labelNames: string[];
+      currentArchive: boolean;
+      desiredArchive: boolean;
+    }>;
+    restoreByLabel: Array<{ labelName: string; messageIds: string[] }>;
+    allRestoreIds: string[];
+  }> {
+    const skipSet = new Set(
+      skipInboxLabels.map((s) => s.trim().toLowerCase()).filter(Boolean)
+    );
+    const [labels, filters] = await Promise.all([this.listLabels(), this.listFilters()]);
+    const userLabels = labels.filter((l) => l.type === 'user');
+    const labelIdToName = new Map<string, string>();
+    for (const l of userLabels) {
+      labelIdToName.set(l.id, l.name);
+    }
+
+    const filtersToUpdate: Array<{
+      filter: GmailFilter;
+      criteriaSummary: string;
+      labelNames: string[];
+      currentArchive: boolean;
+      desiredArchive: boolean;
+    }> = [];
+
+    for (const f of filters) {
+      const addUserNames = (f.action.addLabelIds ?? [])
+        .map((id) => labelIdToName.get(id))
+        .filter((n): n is string => Boolean(n));
+      if (addUserNames.length === 0) continue;
+
+      const currentArchive = (f.action.removeLabelIds ?? []).includes('INBOX');
+      const desiredArchive = addUserNames.some((n) => skipSet.has(n.toLowerCase()));
+      if (currentArchive === desiredArchive) continue;
+
+      const cParts: string[] = [];
+      if (f.criteria.from) cParts.push(`from:${f.criteria.from}`);
+      if (f.criteria.to) cParts.push(`to:${f.criteria.to}`);
+      if (f.criteria.subject) cParts.push(`subject:${f.criteria.subject}`);
+      if (f.criteria.query) cParts.push(f.criteria.query);
+      if (f.criteria.negatedQuery) cParts.push(`-(${f.criteria.negatedQuery})`);
+      if (f.criteria.hasAttachment) cParts.push('has:attachment');
+
+      filtersToUpdate.push({
+        filter: f,
+        criteriaSummary: cParts.join(' ') || f.id,
+        labelNames: addUserNames,
+        currentArchive,
+        desiredArchive,
+      });
+    }
+
+    const restoreByLabel: Array<{ labelName: string; messageIds: string[] }> = [];
+    const seenIds = new Set<string>();
+    const safeDays = Math.max(0, Math.min(365, Math.round(days)));
+
+    if (safeDays > 0) {
+      const excludeClause = Array.from(skipSet)
+        .map((skipName) => {
+          const exact = userLabels.find((l) => l.name.toLowerCase() === skipName)?.name ?? skipName;
+          return `-label:"${exact}"`;
+        })
+        .join(' ');
+
+      const inboxLabels = userLabels.filter((l) => !skipSet.has(l.name.toLowerCase()));
+      for (const lbl of inboxLabels) {
+        const q = `-in:inbox -in:trash -in:spam newer_than:${safeDays}d label:"${lbl.name}" ${excludeClause}`.trim();
+        const params = new URLSearchParams({ maxResults: '250', q });
+        const listRes = await this.request<{ messages?: Array<{ id: string }> } | undefined>(
+          `/messages?${params.toString()}`
+        );
+        const ids = (listRes?.messages ?? []).map((m) => m.id);
+        if (ids.length > 0) {
+          restoreByLabel.push({ labelName: lbl.name, messageIds: ids });
+          for (const id of ids) seenIds.add(id);
+        }
+      }
+    }
+
+    return {
+      filtersToUpdate,
+      restoreByLabel,
+      allRestoreIds: Array.from(seenIds),
+    };
+  }
+
+  async applyInboxAlignment(
+    skipInboxLabels: string[],
+    days: number
+  ): Promise<{ updatedFiltersCount: number; restoredMessagesCount: number }> {
+    const plan = await this.computeInboxAlignmentPlan(skipInboxLabels, days);
+
+    let updatedFiltersCount = 0;
+    for (const item of plan.filtersToUpdate) {
+      const prevRemove = item.filter.action.removeLabelIds ?? [];
+      const nextRemove = item.desiredArchive
+        ? Array.from(new Set([...prevRemove, 'INBOX']))
+        : prevRemove.filter((id) => id !== 'INBOX');
+
+      const nextAction: GmailFilterAction = {
+        ...item.filter.action,
+      };
+      if (nextRemove.length > 0) {
+        nextAction.removeLabelIds = nextRemove;
+      } else {
+        delete nextAction.removeLabelIds;
+      }
+
+      // Create the replacement filter FIRST so we never lose a filter on failure
+      await this.request<GmailFilter>('/settings/filters', {
+        method: 'POST',
+        body: JSON.stringify({
+          criteria: item.filter.criteria,
+          action: nextAction,
+        }),
+      });
+      await this.deleteFilter(item.filter.id);
+      updatedFiltersCount++;
+    }
+
+    let restoredMessagesCount = 0;
+    for (let i = 0; i < plan.allRestoreIds.length; i += 500) {
+      const chunk = plan.allRestoreIds.slice(i, i + 500);
+      await this.request<void>('/messages/batchModify', {
+        method: 'POST',
+        body: JSON.stringify({
+          ids: chunk,
+          addLabelIds: ['INBOX'],
+          removeLabelIds: GOOGLE_AUTO_CATEGORY_LABELS,
+        }),
+      });
+      restoredMessagesCount += chunk.length;
+    }
+
+    return { updatedFiltersCount, restoredMessagesCount };
+  }
 }
 
 export function buildFilterAction(rule: ProposedLabelRule, labelId: string): GmailFilterAction {

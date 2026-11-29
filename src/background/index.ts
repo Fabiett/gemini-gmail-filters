@@ -16,6 +16,8 @@ import {
   AuthStatus,
   ExtensionMessage,
   ExtensionResponse,
+  InboxAlignmentPreview,
+  InboxAlignmentResult,
 } from '../shared/types';
 import {
   checkOperationCoherence,
@@ -44,6 +46,17 @@ async function getAuthStatus(): Promise<AuthStatus> {
     hasClientId: Boolean(settings.googleClientId),
     hasGeminiKey: Boolean(settings.geminiApiKey),
   };
+}
+
+function rewriteSkipInboxDescription(desc: string): string {
+  return desc
+    .replace(
+      /\b(?:typically|generally|automatically|predominantly)?\s*(?:archived|configured|set)\s+to\s+skip\s+the\s+inbox\b/gi,
+      'kept in the inbox'
+    )
+    .replace(/\bwith\s+automated\s+notices\s+kept\s+in\s+the\s+inbox\b/gi, 'kept in the inbox')
+    .replace(/\bwith\s+delivery\s+updates\s+kept\s+in\s+the\s+inbox\b/gi, 'with delivery updates kept in the inbox')
+    .replace(/\bskip\s+the\s+inbox\b/gi, 'stay in the inbox');
 }
 
 async function handleMessage(
@@ -427,6 +440,95 @@ async function handleMessage(
         if (message.rule.senderNotes && message.rule.senderNotes.length > 0) {
           await saveLabelSenderNotes(result.labelName, message.rule.senderNotes);
         }
+        return result;
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    case 'PREVIEW_INBOX_ALIGNMENT': {
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        onProgress?.('Inspecting filters & archived emails (dry run)...');
+        const [plan, descriptions] = await Promise.all([
+          gmail.computeInboxAlignmentPlan(message.skipInboxLabels, message.days),
+          loadLabelDescriptions(),
+        ]);
+        const skipSet = new Set(
+          message.skipInboxLabels.map((s) => s.trim().toLowerCase()).filter(Boolean)
+        );
+        const descriptionsToUpdate = Object.entries(descriptions)
+          .filter(
+            ([lbl, meta]) =>
+              !skipSet.has(lbl.toLowerCase()) && /skip\s+the\s+inbox/i.test(meta.description)
+          )
+          .map(([lbl]) => lbl)
+          .sort((a, b) => a.localeCompare(b));
+
+        const preview: InboxAlignmentPreview = {
+          skipInboxLabels: message.skipInboxLabels,
+          days: message.days,
+          filtersToUpdate: plan.filtersToUpdate.map((f) => ({
+            id: f.filter.id,
+            criteriaSummary: f.criteriaSummary,
+            labelNames: f.labelNames,
+            currentArchive: f.currentArchive,
+            desiredArchive: f.desiredArchive,
+          })),
+          restoreByLabel: plan.restoreByLabel.map((r) => ({
+            labelName: r.labelName,
+            count: r.messageIds.length,
+          })),
+          totalMessagesToRestore: plan.allRestoreIds.length,
+          descriptionsToUpdate,
+        };
+        return preview;
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    case 'APPLY_INBOX_ALIGNMENT': {
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        onProgress?.('Updating Gmail filters & restoring recent emails...');
+        const applied = await gmail.applyInboxAlignment(message.skipInboxLabels, message.days);
+        const skipSet = new Set(
+          message.skipInboxLabels.map((s) => s.trim().toLowerCase()).filter(Boolean)
+        );
+        const existingDescs = await loadLabelDescriptions();
+        const updates: Array<{ labelName: string; description: string }> = [];
+        for (const [lbl, meta] of Object.entries(existingDescs)) {
+          if (!skipSet.has(lbl.toLowerCase()) && /skip\s+the\s+inbox/i.test(meta.description)) {
+            const rewritten = rewriteSkipInboxDescription(meta.description);
+            if (rewritten !== meta.description) {
+              updates.push({ labelName: lbl, description: rewritten });
+            }
+          }
+        }
+        const labelDescriptions =
+          updates.length > 0 ? await saveLabelDescriptionsBatch(updates) : existingDescs;
+
+        const result: InboxAlignmentResult = {
+          updatedFiltersCount: applied.updatedFiltersCount,
+          restoredMessagesCount: applied.restoredMessagesCount,
+          updatedDescriptionsCount: updates.length,
+          labelDescriptions,
+        };
         return result;
       } catch (err) {
         if (err instanceof GmailAuthError) {

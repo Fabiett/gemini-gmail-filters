@@ -169,6 +169,31 @@ export interface AuthStatus {
   hasGeminiKey: boolean;
 }
 
+export interface InboxAlignmentPreview {
+  skipInboxLabels: string[];
+  days: number;
+  filtersToUpdate: Array<{
+    id: string;
+    criteriaSummary: string;
+    labelNames: string[];
+    currentArchive: boolean;
+    desiredArchive: boolean;
+  }>;
+  restoreByLabel: Array<{
+    labelName: string;
+    count: number;
+  }>;
+  totalMessagesToRestore: number;
+  descriptionsToUpdate: string[];
+}
+
+export interface InboxAlignmentResult {
+  updatedFiltersCount: number;
+  restoredMessagesCount: number;
+  updatedDescriptionsCount: number;
+  labelDescriptions: LabelDescriptionsMap;
+}
+
 export type ExtensionMessage =
   | { type: 'GET_SETTINGS' }
   | { type: 'SAVE_SETTINGS'; settings: Partial<ExtensionSettings> }
@@ -212,6 +237,16 @@ export type ExtensionMessage =
       type: 'APPLY_RULE';
       rule: ProposedLabelRule;
       applyRetroactively?: boolean;
+    }
+  | {
+      type: 'PREVIEW_INBOX_ALIGNMENT';
+      skipInboxLabels: string[];
+      days: number;
+    }
+  | {
+      type: 'APPLY_INBOX_ALIGNMENT';
+      skipInboxLabels: string[];
+      days: number;
     }
   | {
       type: 'APPLY_RULES_BATCH';
