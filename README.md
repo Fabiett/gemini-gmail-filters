@@ -2,7 +2,7 @@
 
 A Firefox Manifest V3 extension that integrates natively into Gmail's Material Design 3 UI (light & dark themes) and uses **Gemini** + the **Gmail API (OAuth2)** to organize your emails around semantic labels, profile exact senders, and apply labeling rules with human-in-the-loop proposals.
 
-> See [DESIGN.md](./DESIGN.md) for the canonical software philosophy, mental model, and UI principles.
+> Documentation: [DESIGN.md](./DESIGN.md) (philosophy & UI principles) · [SOFTWARE_LOGIC.md](./SOFTWARE_LOGIC.md) (architecture & technical flows) · [USER_STORIES.md](./USER_STORIES.md) (user journeys & acceptance criteria).
 
 ---
 
