@@ -113,6 +113,53 @@ export async function saveLabelSenderNotes(
   return updated;
 }
 
+export async function mergeLabelNotes(
+  incoming: LabelSenderNotesMap,
+  storage: StorageLike = getBrowserStorage()
+): Promise<LabelSenderNotesMap> {
+  const existing = await loadLabelNotes(storage);
+  const merged: LabelSenderNotesMap = {};
+
+  for (const [label, senders] of Object.entries(existing)) {
+    merged[label] = { ...senders };
+  }
+
+  for (const [rawLabel, senders] of Object.entries(incoming)) {
+    const label = rawLabel.trim();
+    if (!label || !senders || typeof senders !== 'object') continue;
+    if (!merged[label]) merged[label] = {};
+    for (const [rawSender, meta] of Object.entries(senders)) {
+      const sender = rawSender.trim().toLowerCase();
+      const note = meta?.note?.trim().slice(0, 120);
+      if (!sender || !note) continue;
+      const prev = merged[label][sender];
+      const ts = Number.isFinite(meta.updatedAt) ? meta.updatedAt : Date.now();
+      if (!prev || ts > (prev.updatedAt ?? 0)) {
+        merged[label][sender] = { note, updatedAt: ts };
+      }
+    }
+  }
+
+  await storage.set({ [LABEL_NOTES_KEY]: merged });
+  return merged;
+}
+
+export async function renameLabelNotesKey(
+  oldName: string,
+  newName: string,
+  storage: StorageLike = getBrowserStorage()
+): Promise<LabelSenderNotesMap> {
+  const existing = await loadLabelNotes(storage);
+  if (!existing[oldName]) {
+    return existing;
+  }
+  const updated: LabelSenderNotesMap = { ...existing };
+  updated[newName] = { ...(updated[newName] ?? {}), ...updated[oldName] };
+  delete updated[oldName];
+  await storage.set({ [LABEL_NOTES_KEY]: updated });
+  return updated;
+}
+
 export async function loadLabelDescriptions(
   storage: StorageLike = getBrowserStorage()
 ): Promise<LabelDescriptionsMap> {

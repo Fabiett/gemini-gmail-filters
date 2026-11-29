@@ -167,7 +167,8 @@ export function buildGeminiPrompt(input: Omit<GeminiRuleGenerationInput, 'apiKey
     '- For senders with LOW content coherence (mixed topics from the same address), either add specific `subject` / `query` keywords to isolate one coherent stream, or skip creating a broad sender-only rule.',
     '- ALWAYS set archive=true (Skip Inbox) by default so matching emails go straight to their label, unless the user explicitly asks to keep specific emails in the inbox.',
     '- Do NOT use or rely on Google\'s automatic Gmail categories (never use `category:promotions`, `category:updates`, `category:social`, `category:forums`, or `CATEGORY_*` labels). Organize emails into clear, meaningful user labels based on the actual sender and purpose.',
-    '- For EVERY rule, populate `senderNotes` with a concise 3-8 word note per exact sender explaining why that sender belongs in that label.',
+    '- For EVERY rule, populate `senderNotes` with a concise 3-8 word note per exact sender explaining what that sender sends and why it belongs in that label.',
+    '- When an incoming email comes from a sender already listed in Saved Label Sender Notes, compare the new email against that saved sender description: keep it consistent if it matches, or tighten criteria / assign a different label if the sender\'s new email content diverges from its saved description.',
     '- Propose between 2 and 8 high-value rules (or fewer if the sample is very small or already well-covered).',
   ];
 

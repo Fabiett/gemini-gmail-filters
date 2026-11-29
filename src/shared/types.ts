@@ -173,6 +173,7 @@ export type ExtensionMessage =
   | { type: 'GET_SETTINGS' }
   | { type: 'SAVE_SETTINGS'; settings: Partial<ExtensionSettings> }
   | { type: 'GET_LABEL_NOTES' }
+  | { type: 'SYNC_LABEL_NOTES'; notes: LabelSenderNotesMap }
   | { type: 'GET_USER_LABELS' }
   | { type: 'GET_LABEL_DESCRIPTIONS' }
   | { type: 'SAVE_LABEL_DESCRIPTION'; labelName: string; description: string }

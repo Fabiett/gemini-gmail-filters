@@ -17,6 +17,7 @@ import { PANEL_STYLES } from './styles';
 import { detectGmailTheme, GmailTheme } from './theme';
 
 const PAGE_LABEL_DESCRIPTIONS_KEY = 'ggf_gmail_label_descriptions_v1';
+const PAGE_SENDER_NOTES_KEY = 'ggf_gmail_sender_notes_v1';
 
 type ActiveView = 'analyze' | 'labels' | 'settings';
 
@@ -87,7 +88,6 @@ export class GmailFilterPanel {
   private errorBanner: string | null = null;
   private successBanner: string | null = null;
   private analysis: AnalysisResult | null = null;
-  private labelNotes: LabelSenderNotesMap = {};
   private labelDescriptions: LabelDescriptionsMap = {};
   private userLabels: GmailLabel[] = [];
   private labelLogicPrompt = '';
@@ -200,6 +200,40 @@ export class GmailFilterPanel {
     }
   }
 
+  private readPageSenderNotes(): LabelSenderNotesMap {
+    try {
+      const storage = this.doc.defaultView?.localStorage;
+      if (!storage) return {};
+      const raw = storage.getItem(PAGE_SENDER_NOTES_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as LabelSenderNotesMap;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private writePageSenderNotes(map: LabelSenderNotesMap): void {
+    try {
+      const storage = this.doc.defaultView?.localStorage;
+      if (!storage) return;
+      storage.setItem(PAGE_SENDER_NOTES_KEY, JSON.stringify(map));
+    } catch {
+      // Ignore quota / security errors
+    }
+  }
+
+  private async syncSenderNotesFromBackground(): Promise<void> {
+    try {
+      const notes = await this.callBg<LabelSenderNotesMap>({ type: 'GET_LABEL_NOTES' });
+      if (notes && typeof notes === 'object') {
+        this.writePageSenderNotes(notes);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
   public async refreshState(): Promise<void> {
     try {
       const [settings, auth] = await Promise.all([
@@ -209,13 +243,41 @@ export class GmailFilterPanel {
       this.settings = settings;
       this.authStatus = auth;
       try {
-        const [notes, extDescriptions] = await Promise.all([
+        const [extNotes, extDescriptions] = await Promise.all([
           this.callBg<LabelSenderNotesMap>({ type: 'GET_LABEL_NOTES' }),
           this.callBg<LabelDescriptionsMap>({ type: 'GET_LABEL_DESCRIPTIONS' }),
         ]);
-        if (notes && typeof notes === 'object') {
-          this.labelNotes = notes;
+
+        // Two-way sync of per-sender notes between extension storage and Gmail localStorage
+        const pageNotes = this.readPageSenderNotes();
+        const mergedNotes: LabelSenderNotesMap = {};
+        if (extNotes && typeof extNotes === 'object') {
+          for (const [label, senders] of Object.entries(extNotes)) {
+            mergedNotes[label] = { ...senders };
+          }
         }
+        let hasNewerPageNotes = false;
+        for (const [label, senders] of Object.entries(pageNotes)) {
+          if (!senders || typeof senders !== 'object') continue;
+          if (!mergedNotes[label]) mergedNotes[label] = {};
+          for (const [sender, meta] of Object.entries(senders)) {
+            if (!meta?.note) continue;
+            const existing = mergedNotes[label][sender];
+            if (!existing || (meta.updatedAt ?? 0) > (existing.updatedAt ?? 0)) {
+              mergedNotes[label][sender] = meta;
+              hasNewerPageNotes = true;
+            }
+          }
+        }
+        this.writePageSenderNotes(mergedNotes);
+        if (hasNewerPageNotes) {
+          await this.callBg<LabelSenderNotesMap>({
+            type: 'SYNC_LABEL_NOTES',
+            notes: mergedNotes,
+          }).catch(() => {});
+        }
+
+        // Two-way sync of label descriptions between extension storage and Gmail localStorage
         const pageDescriptions = this.readPageLabelDescriptions();
         const merged: LabelDescriptionsMap = {
           ...(extDescriptions && typeof extDescriptions === 'object' ? extDescriptions : {}),
@@ -446,6 +508,7 @@ export class GmailFilterPanel {
       rule.applied = true;
       rule.appliedFilterId = result.filterId;
       rule.retroactiveCount = result.retroactiveModifiedCount;
+      await this.syncSenderNotesFromBackground();
       const retroMsg =
         result.retroactiveModifiedCount > 0
           ? ` and labeled ${result.retroactiveModifiedCount} existing email(s)`
@@ -489,6 +552,7 @@ export class GmailFilterPanel {
           match.retroactiveCount = res.retroactiveModifiedCount;
         }
       }
+      await this.syncSenderNotesFromBackground();
       this.successBanner = `Applied ${results.length} Gmail filter rule(s).`;
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
@@ -618,12 +682,16 @@ export class GmailFilterPanel {
           oldName: string;
           newName: string;
           labelDescriptions: LabelDescriptionsMap;
+          labelNotes?: LabelSenderNotesMap;
         }>({
           type: 'RENAME_GMAIL_LABEL',
           oldName: oldLabelName,
           newName: newLabelName,
         });
         this.labelDescriptions = renamed.labelDescriptions;
+        if (renamed.labelNotes) {
+          this.writePageSenderNotes(renamed.labelNotes);
+        }
       }
 
       this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
@@ -710,12 +778,16 @@ export class GmailFilterPanel {
           oldName: string;
           newName: string;
           labelDescriptions: LabelDescriptionsMap;
+          labelNotes?: LabelSenderNotesMap;
         }>({
           type: 'RENAME_GMAIL_LABEL',
           oldName,
           newName: targetName,
         });
         this.labelDescriptions = renamed.labelDescriptions;
+        if (renamed.labelNotes) {
+          this.writePageSenderNotes(renamed.labelNotes);
+        }
         item.labelName = targetName;
         await this.refreshUserLabels();
       }
@@ -765,12 +837,16 @@ export class GmailFilterPanel {
             oldName: string;
             newName: string;
             labelDescriptions: LabelDescriptionsMap;
+            labelNotes?: LabelSenderNotesMap;
           }>({
             type: 'RENAME_GMAIL_LABEL',
             oldName,
             newName: targetName,
           });
           this.labelDescriptions = renamed.labelDescriptions;
+          if (renamed.labelNotes) {
+            this.writePageSenderNotes(renamed.labelNotes);
+          }
           p.labelName = targetName;
           renamedCount++;
         }
@@ -2105,35 +2181,6 @@ export class GmailFilterPanel {
       dActions.append(discardBtn, saveBtn);
       draftCard.append(draftArea, dActions);
       frag.appendChild(draftCard);
-    }
-
-    // Collapsible Saved Sender Notes (retained from the old Refactor view)
-    const savedNotesLabels = Object.entries(this.labelNotes).filter(
-      ([, senders]) => Object.keys(senders).length > 0
-    );
-    if (savedNotesLabels.length > 0) {
-      const details = this.doc.createElement('details');
-      details.className = 'ggf-details';
-      const summary = this.doc.createElement('summary');
-      summary.textContent = `Saved Sender Notes (${savedNotesLabels.length} labels)`;
-      details.appendChild(summary);
-
-      for (const [labelName, senders] of savedNotesLabels) {
-        const labelHeading = this.doc.createElement('div');
-        labelHeading.style.fontWeight = '500';
-        labelHeading.style.fontSize = '12px';
-        labelHeading.style.marginTop = '6px';
-        labelHeading.textContent = labelName;
-        const ul = this.doc.createElement('ul');
-        ul.className = 'ggf-subjects';
-        for (const [sender, meta] of Object.entries(senders)) {
-          const li = this.doc.createElement('li');
-          li.textContent = `${sender} — ${meta.note}`;
-          ul.appendChild(li);
-        }
-        details.append(labelHeading, ul);
-      }
-      frag.appendChild(details);
     }
 
     // Saved label descriptions list

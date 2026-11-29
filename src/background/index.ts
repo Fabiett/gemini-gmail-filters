@@ -3,6 +3,8 @@ import {
   loadLabelDescriptions,
   loadLabelNotes,
   loadSettings,
+  mergeLabelNotes,
+  renameLabelNotesKey,
   saveLabelDescription,
   saveLabelDescriptionsBatch,
   saveLabelSenderNotes,
@@ -59,6 +61,10 @@ async function handleMessage(
 
     case 'GET_LABEL_NOTES': {
       return loadLabelNotes();
+    }
+
+    case 'SYNC_LABEL_NOTES': {
+      return mergeLabelNotes(message.notes);
     }
 
     case 'GET_LABEL_DESCRIPTIONS': {
@@ -387,12 +393,18 @@ async function handleMessage(
       const gmail = new GmailApiClient(token.accessToken);
       try {
         const renamed = await gmail.renameLabelByName(message.oldName, message.newName);
-        const descriptions = await loadLabelDescriptions();
-        if (descriptions[message.oldName]) {
-          await saveLabelDescription(renamed.name, descriptions[message.oldName].description);
-          await deleteLabelDescription(message.oldName);
+        let labelDescriptions = await loadLabelDescriptions();
+        if (labelDescriptions[message.oldName]) {
+          await saveLabelDescription(renamed.name, labelDescriptions[message.oldName].description);
+          labelDescriptions = await deleteLabelDescription(message.oldName);
         }
-        return renamed;
+        const labelNotes = await renameLabelNotesKey(message.oldName, renamed.name);
+        return {
+          oldName: message.oldName,
+          newName: renamed.name,
+          labelDescriptions,
+          labelNotes,
+        };
       } catch (err) {
         if (err instanceof GmailAuthError) {
           await signOutFromGoogle();
