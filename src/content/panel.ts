@@ -7,6 +7,8 @@ import {
   AuthStatus,
   DEFAULT_SETTINGS,
   ExtensionSettings,
+  GmailLabel,
+  LabelDescriptionsMap,
   LabelSenderNotesMap,
   ProposedLabelRule,
   ProposedRefactorAction,
@@ -15,7 +17,7 @@ import {
 import { PANEL_STYLES } from './styles';
 import { detectGmailTheme, GmailTheme } from './theme';
 
-type ActiveView = 'analyze' | 'refactor' | 'settings';
+type ActiveView = 'analyze' | 'refactor' | 'labels' | 'settings';
 
 export interface PanelOptions {
   runtime?: RuntimeLike;
@@ -90,6 +92,12 @@ export class GmailFilterPanel {
   private analysis: AnalysisResult | null = null;
   private refactorAnalysis: RefactorAnalysisResult | null = null;
   private labelNotes: LabelSenderNotesMap = {};
+  private labelDescriptions: LabelDescriptionsMap = {};
+  private userLabels: GmailLabel[] = [];
+  private descLabelName = '';
+  private descUserPrompt = '';
+  private descDraft = '';
+  private generatingDesc = false;
 
   constructor(options: PanelOptions = {}) {
     this.doc = options.doc ?? document;
@@ -167,12 +175,28 @@ export class GmailFilterPanel {
       this.settings = settings;
       this.authStatus = auth;
       try {
-        const notes = await this.callBg<LabelSenderNotesMap>({ type: 'GET_LABEL_NOTES' });
+        const [notes, descriptions] = await Promise.all([
+          this.callBg<LabelSenderNotesMap>({ type: 'GET_LABEL_NOTES' }),
+          this.callBg<LabelDescriptionsMap>({ type: 'GET_LABEL_DESCRIPTIONS' }),
+        ]);
         if (notes && typeof notes === 'object') {
           this.labelNotes = notes;
         }
+        if (descriptions && typeof descriptions === 'object') {
+          this.labelDescriptions = descriptions;
+        }
       } catch {
         // Non-fatal in minimal test mocks
+      }
+      if (auth.signedIn) {
+        try {
+          const labels = await this.callBg<GmailLabel[]>({ type: 'GET_USER_LABELS' });
+          if (Array.isArray(labels)) {
+            this.userLabels = labels;
+          }
+        } catch {
+          // Non-fatal
+        }
       }
       if (!auth.hasClientId || !auth.hasGeminiKey) {
         this.activeView = 'settings';
@@ -514,6 +538,75 @@ export class GmailFilterPanel {
     }
   }
 
+  private async handleGenerateLabelDescription(): Promise<void> {
+    const labelName = this.descLabelName.trim();
+    const userPrompt = this.descUserPrompt.trim();
+    if (!labelName || !userPrompt) return;
+
+    this.generatingDesc = true;
+    this.loadingMessage = `Describing "${labelName}"...`;
+    this.errorBanner = null;
+    this.successBanner = null;
+    this.render();
+
+    try {
+      const res = await sendLongExtensionMessage<{ labelName: string; description: string }>(
+        {
+          type: 'GENERATE_LABEL_DESCRIPTION',
+          labelName,
+          userPrompt,
+        },
+        { runtime: this.runtime }
+      );
+      this.descLabelName = res.labelName;
+      this.descDraft = res.description;
+      this.successBanner = `Generated description for "${res.labelName}". Review and click Save.`;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.generatingDesc = false;
+      this.loadingMessage = '';
+      this.render();
+    }
+  }
+
+  private async handleSaveLabelDescription(): Promise<void> {
+    const labelName = this.descLabelName.trim();
+    const description = this.descDraft.trim();
+    if (!labelName || !description) return;
+
+    this.errorBanner = null;
+    this.successBanner = null;
+    try {
+      this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
+        type: 'SAVE_LABEL_DESCRIPTION',
+        labelName,
+        description,
+      });
+      this.descDraft = '';
+      this.descUserPrompt = '';
+      this.successBanner = `Saved description for "${labelName}". Gemini will use it in future runs.`;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    }
+    this.render();
+  }
+
+  private async handleDeleteLabelDescription(labelName: string): Promise<void> {
+    this.errorBanner = null;
+    this.successBanner = null;
+    try {
+      this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
+        type: 'DELETE_LABEL_DESCRIPTION',
+        labelName,
+      });
+      this.successBanner = `Removed description for "${labelName}".`;
+    } catch (err) {
+      this.errorBanner = err instanceof Error ? err.message : String(err);
+    }
+    this.render();
+  }
+
   private handleExportXml(): void {
     if (!this.analysis || this.analysis.rules.length === 0) return;
     const xml = exportRulesToGmailXml(this.analysis.rules);
@@ -590,6 +683,8 @@ export class GmailFilterPanel {
       body.appendChild(this.renderSettingsView());
     } else if (this.activeView === 'refactor') {
       body.appendChild(this.renderRefactorView());
+    } else if (this.activeView === 'labels') {
+      body.appendChild(this.renderLabelGuideView());
     } else {
       body.appendChild(this.renderAnalyzeView());
     }
@@ -668,7 +763,13 @@ export class GmailFilterPanel {
     actions.append(settingsBtn, closeBtn);
     header.append(left, actions);
 
-    if (this.loading || this.refining || this.applyingRuleId || this.applyingRefactorId) {
+    if (
+      this.loading ||
+      this.refining ||
+      this.generatingDesc ||
+      this.applyingRuleId ||
+      this.applyingRefactorId
+    ) {
       const track = this.doc.createElement('div');
       track.className = 'ggf-progress-track';
       track.setAttribute('role', 'progressbar');
@@ -687,7 +788,7 @@ export class GmailFilterPanel {
     tabs.className = 'ggf-tabs';
     tabs.setAttribute('role', 'tablist');
 
-    const makeTab = (id: 'analyze' | 'refactor', label: string) => {
+    const makeTab = (id: 'analyze' | 'refactor' | 'labels', label: string) => {
       const btn = this.doc.createElement('button');
       btn.type = 'button';
       btn.className = 'ggf-tab';
@@ -706,7 +807,11 @@ export class GmailFilterPanel {
       return btn;
     };
 
-    tabs.append(makeTab('analyze', 'New Rules'), makeTab('refactor', 'Refactor Labels'));
+    tabs.append(
+      makeTab('analyze', 'New Rules'),
+      makeTab('refactor', 'Refactor'),
+      makeTab('labels', 'Label Guide')
+    );
     return tabs;
   }
 
@@ -1744,6 +1849,227 @@ export class GmailFilterPanel {
 
     footer.append(info, applyBtn);
     return footer;
+  }
+
+  private renderLabelGuideView(): HTMLElement {
+    const frag = this.doc.createElement('div');
+    frag.style.display = 'flex';
+    frag.style.flexDirection = 'column';
+    frag.style.gap = '12px';
+
+    const card = this.doc.createElement('div');
+    card.className = 'ggf-card';
+
+    const desc = this.doc.createElement('p');
+    desc.className = 'ggf-reasoning';
+    desc.textContent =
+      'Ask Gemini to write a clear description of what a label should capture and do. Saved descriptions guide Gemini on all future analyses.';
+
+    // Existing label picker (if labels loaded)
+    if (this.userLabels.length > 0) {
+      const pickField = this.doc.createElement('div');
+      pickField.className = 'ggf-field';
+      const pickLabel = this.doc.createElement('label');
+      pickLabel.textContent = 'Pick an existing label (or type a new one below)';
+      pickLabel.setAttribute('for', 'ggf-desc-label-select');
+      const select = this.doc.createElement('select');
+      select.id = 'ggf-desc-label-select';
+      select.className = 'ggf-select';
+
+      const blankOpt = this.doc.createElement('option');
+      blankOpt.value = '';
+      blankOpt.textContent = '-- Custom / select label --';
+      select.appendChild(blankOpt);
+
+      for (const l of this.userLabels) {
+        const opt = this.doc.createElement('option');
+        opt.value = l.name;
+        opt.textContent = l.name;
+        opt.selected = l.name === this.descLabelName;
+        select.appendChild(opt);
+      }
+      select.addEventListener('change', () => {
+        if (select.value) {
+          this.descLabelName = select.value;
+          const existing = this.labelDescriptions[select.value];
+          if (existing && !this.descDraft) {
+            this.descDraft = existing.description;
+          }
+          this.render();
+        }
+      });
+      pickField.append(pickLabel, select);
+      card.appendChild(pickField);
+    }
+
+    const nameField = this.doc.createElement('div');
+    nameField.className = 'ggf-field';
+    const nameLabel = this.doc.createElement('label');
+    nameLabel.textContent = 'Label name';
+    nameLabel.setAttribute('for', 'ggf-desc-label-input');
+    const nameInput = this.doc.createElement('input');
+    nameInput.id = 'ggf-desc-label-input';
+    nameInput.type = 'text';
+    nameInput.className = 'ggf-input';
+    nameInput.dataset.testid = 'desc-label-input';
+    nameInput.value = this.descLabelName;
+    nameInput.placeholder = 'e.g. Finance/Banking or University';
+    nameInput.addEventListener('input', () => {
+      this.descLabelName = nameInput.value;
+      const btn = this.shadow.querySelector<HTMLButtonElement>('[data-testid="generate-desc-btn"]');
+      if (btn) {
+        btn.disabled =
+          this.generatingDesc || !this.descLabelName.trim() || !this.descUserPrompt.trim();
+      }
+    });
+    nameField.append(nameLabel, nameInput);
+
+    const promptField = this.doc.createElement('div');
+    promptField.className = 'ggf-field';
+    const promptLabel = this.doc.createElement('label');
+    promptLabel.textContent = 'What should this label do?';
+    promptLabel.setAttribute('for', 'ggf-desc-prompt-input');
+    const promptInput = this.doc.createElement('textarea');
+    promptInput.id = 'ggf-desc-prompt-input';
+    promptInput.className = 'ggf-textarea';
+    promptInput.dataset.testid = 'desc-prompt-input';
+    promptInput.value = this.descUserPrompt;
+    promptInput.disabled = this.generatingDesc;
+    promptInput.placeholder =
+      'e.g. "Collect bank transfers, card alerts, and receipts; skip inbox and never mark as spam"';
+    promptInput.addEventListener('input', () => {
+      this.descUserPrompt = promptInput.value;
+      const btn = this.shadow.querySelector<HTMLButtonElement>('[data-testid="generate-desc-btn"]');
+      if (btn) {
+        btn.disabled =
+          this.generatingDesc || !this.descLabelName.trim() || !this.descUserPrompt.trim();
+      }
+    });
+    promptField.append(promptLabel, promptInput);
+
+    const genBtn = this.doc.createElement('button');
+    genBtn.type = 'button';
+    genBtn.className = 'ggf-btn ggf-btn-primary';
+    genBtn.dataset.testid = 'generate-desc-btn';
+    genBtn.disabled =
+      this.generatingDesc || !this.descLabelName.trim() || !this.descUserPrompt.trim();
+    if (this.generatingDesc) {
+      const sparkle = createSparkleLogo();
+      sparkle.setAttribute('class', 'ggf-sparkle-loading');
+      const path = sparkle.querySelector('path');
+      if (path) path.setAttribute('fill', 'currentColor');
+      const lbl = this.doc.createElement('span');
+      lbl.className = 'ggf-btn-label';
+      lbl.textContent = this.loadingMessage || 'Generating...';
+      genBtn.append(sparkle, lbl);
+    } else {
+      genBtn.textContent = 'Generate Description with Gemini';
+    }
+    genBtn.addEventListener('click', () => void this.handleGenerateLabelDescription());
+
+    card.append(desc, nameField, promptField, genBtn);
+    frag.appendChild(card);
+
+    // Proposed / Draft description card (proposal-first: review/edit before saving)
+    if (this.descDraft) {
+      const draftCard = this.doc.createElement('div');
+      draftCard.className = 'ggf-rule-card ggf-rule-selected';
+
+      const dHead = this.doc.createElement('div');
+      dHead.className = 'ggf-rule-header';
+      const dTitle = this.doc.createElement('h3');
+      dTitle.className = 'ggf-rule-title';
+      dTitle.textContent = `Proposed description for "${this.descLabelName || 'Label'}"`;
+      const dBadge = this.doc.createElement('span');
+      dBadge.className = 'ggf-badge ggf-badge-medium';
+      dBadge.textContent = 'Draft';
+      dHead.append(dTitle, dBadge);
+
+      const draftArea = this.doc.createElement('textarea');
+      draftArea.className = 'ggf-textarea';
+      draftArea.dataset.testid = 'desc-draft-input';
+      draftArea.style.minHeight = '80px';
+      draftArea.value = this.descDraft;
+      draftArea.addEventListener('input', () => {
+        this.descDraft = draftArea.value;
+      });
+
+      const dActions = this.doc.createElement('div');
+      dActions.className = 'ggf-rule-actions';
+      const discardBtn = this.doc.createElement('button');
+      discardBtn.type = 'button';
+      discardBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+      discardBtn.textContent = 'Discard';
+      discardBtn.addEventListener('click', () => {
+        this.descDraft = '';
+        this.render();
+      });
+
+      const saveBtn = this.doc.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'ggf-btn ggf-btn-primary ggf-btn-sm';
+      saveBtn.dataset.testid = 'save-desc-btn';
+      saveBtn.textContent = 'Save Description';
+      saveBtn.addEventListener('click', () => void this.handleSaveLabelDescription());
+
+      dActions.append(discardBtn, saveBtn);
+      draftCard.append(dHead, draftArea, dActions);
+      frag.appendChild(draftCard);
+    }
+
+    // Saved label descriptions list
+    const savedEntries = Object.entries(this.labelDescriptions).sort((a, b) =>
+      a[0].localeCompare(b[0])
+    );
+    if (savedEntries.length > 0) {
+      const heading = this.doc.createElement('p');
+      heading.className = 'ggf-section-label';
+      heading.textContent = `Saved Label Descriptions (${savedEntries.length})`;
+      frag.appendChild(heading);
+
+      for (const [labelName, meta] of savedEntries) {
+        const item = this.doc.createElement('div');
+        item.className = 'ggf-rule-card';
+
+        const h = this.doc.createElement('div');
+        h.className = 'ggf-rule-header';
+        const title = this.doc.createElement('h3');
+        title.className = 'ggf-rule-title';
+        title.textContent = labelName;
+        const badge = this.doc.createElement('span');
+        badge.className = 'ggf-badge ggf-badge-high';
+        badge.textContent = 'Saved';
+        h.append(title, badge);
+
+        const bodyText = this.doc.createElement('p');
+        bodyText.className = 'ggf-reasoning';
+        bodyText.textContent = meta.description;
+
+        const row = this.doc.createElement('div');
+        row.className = 'ggf-rule-actions';
+        const editBtn = this.doc.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+        editBtn.textContent = 'Edit';
+        editBtn.addEventListener('click', () => {
+          this.descLabelName = labelName;
+          this.descDraft = meta.description;
+          this.render(true);
+        });
+
+        const delBtn = this.doc.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
+        delBtn.textContent = 'Delete';
+        delBtn.addEventListener('click', () => void this.handleDeleteLabelDescription(labelName));
+
+        row.append(editBtn, delBtn);
+        item.append(h, bodyText, row);
+        frag.appendChild(item);
+      }
+    }
+
+    return frag;
   }
 
   private renderFooter(): HTMLElement {

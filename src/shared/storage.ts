@@ -1,6 +1,7 @@
 import {
   DEFAULT_SETTINGS,
   ExtensionSettings,
+  LabelDescriptionsMap,
   LabelSenderNotesMap,
   OAuthTokenData,
   SenderNote,
@@ -9,6 +10,7 @@ import {
 const SETTINGS_KEY = 'ggf_settings';
 const TOKEN_KEY = 'ggf_oauth_token';
 const LABEL_NOTES_KEY = 'ggf_label_notes';
+const LABEL_DESCRIPTIONS_KEY = 'ggf_label_descriptions';
 
 export interface StorageLike {
   get(keys: string | string[]): Promise<Record<string, unknown>>;
@@ -108,6 +110,44 @@ export async function saveLabelSenderNotes(
     [cleanLabel]: labelBucket,
   };
   await storage.set({ [LABEL_NOTES_KEY]: updated });
+  return updated;
+}
+
+export async function loadLabelDescriptions(
+  storage: StorageLike = getBrowserStorage()
+): Promise<LabelDescriptionsMap> {
+  const result = await storage.get(LABEL_DESCRIPTIONS_KEY);
+  const raw = result[LABEL_DESCRIPTIONS_KEY] as LabelDescriptionsMap | undefined;
+  return raw && typeof raw === 'object' ? raw : {};
+}
+
+export async function saveLabelDescription(
+  labelName: string,
+  description: string,
+  storage: StorageLike = getBrowserStorage()
+): Promise<LabelDescriptionsMap> {
+  const cleanLabel = labelName.trim();
+  const cleanDesc = description.trim();
+  if (!cleanLabel || !cleanDesc) {
+    return loadLabelDescriptions(storage);
+  }
+  const existing = await loadLabelDescriptions(storage);
+  const updated: LabelDescriptionsMap = {
+    ...existing,
+    [cleanLabel]: { description: cleanDesc, updatedAt: Date.now() },
+  };
+  await storage.set({ [LABEL_DESCRIPTIONS_KEY]: updated });
+  return updated;
+}
+
+export async function deleteLabelDescription(
+  labelName: string,
+  storage: StorageLike = getBrowserStorage()
+): Promise<LabelDescriptionsMap> {
+  const existing = await loadLabelDescriptions(storage);
+  const updated: LabelDescriptionsMap = { ...existing };
+  delete updated[labelName];
+  await storage.set({ [LABEL_DESCRIPTIONS_KEY]: updated });
   return updated;
 }
 

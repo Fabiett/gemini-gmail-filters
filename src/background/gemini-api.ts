@@ -4,6 +4,7 @@ import {
   FilterSnapshot,
   GmailFilter,
   GmailLabel,
+  LabelDescriptionsMap,
   LabelSenderNotesMap,
   ProposedLabelRule,
   ProposedRefactorAction,
@@ -22,6 +23,7 @@ export interface GeminiRuleGenerationInput {
   existingLabels: GmailLabel[];
   existingFilters: GmailFilter[];
   existingLabelNotes?: LabelSenderNotesMap;
+  existingLabelDescriptions?: LabelDescriptionsMap;
   customInstructions?: string;
 }
 
@@ -173,10 +175,23 @@ export function buildGeminiPrompt(input: Omit<GeminiRuleGenerationInput, 'apiKey
     sections.push('', `User Preferences:\n${input.customInstructions.trim()}`);
   }
 
+  const labelDescriptionsDigest =
+    input.existingLabelDescriptions && Object.keys(input.existingLabelDescriptions).length > 0
+      ? Object.fromEntries(
+          Object.entries(input.existingLabelDescriptions).map(([label, meta]) => [
+            label,
+            meta.description,
+          ])
+        )
+      : null;
+
   sections.push(
     '',
     `Existing User Labels (${userLabels.length}):`,
     userLabels.length > 0 ? userLabels.join(', ') : '(none)',
+    '',
+    `User Label Descriptions (follow these strictly when categorizing):`,
+    labelDescriptionsDigest ? JSON.stringify(labelDescriptionsDigest) : '(none)',
     '',
     `Saved Label Sender Notes:`,
     labelNotesDigest ? JSON.stringify(labelNotesDigest) : '(none)',
@@ -793,6 +808,132 @@ export async function refineRefactorSuggestions(
     summary: (parsed.summary || `Updated ${actions.length} refactor proposal(s).`).trim(),
     actions,
   };
+}
+
+export interface GeminiLabelDescriptionInput {
+  apiKey: string;
+  model: string;
+  labelName: string;
+  userPrompt: string;
+  existingLabels: GmailLabel[];
+  existingFilters: GmailFilter[];
+  existingLabelDescriptions?: LabelDescriptionsMap;
+}
+
+const LABEL_DESCRIPTION_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    description: {
+      type: 'STRING',
+      description:
+        'A clear, actionable 2-3 sentence specification of what emails belong in this Gmail label, what should be excluded, and the default handling (e.g. skip inbox, mark read, star).',
+    },
+  },
+  required: ['description'],
+};
+
+export async function generateLabelDescription(
+  input: GeminiLabelDescriptionInput,
+  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
+): Promise<{ labelName: string; description: string }> {
+  if (!input.apiKey.trim()) {
+    throw new Error('Please configure your Gemini API key in Settings first.');
+  }
+  const cleanLabel = sanitizeLabelName(input.labelName);
+  if (!cleanLabel) {
+    throw new Error('Please choose or enter a label name first.');
+  }
+  if (!input.userPrompt.trim()) {
+    throw new Error('Please enter a prompt describing what this label should do.');
+  }
+
+  const labelIdToName = new Map<string, string>();
+  for (const l of input.existingLabels) {
+    labelIdToName.set(l.id, l.name);
+  }
+  const userLabels = input.existingLabels
+    .filter((l) => l.type === 'user')
+    .map((l) => l.name)
+    .sort((a, b) => a.localeCompare(b));
+
+  const relatedFilters = input.existingFilters
+    .filter((f) =>
+      (f.action.addLabelIds ?? []).some(
+        (id) => (labelIdToName.get(id) ?? '').toLowerCase() === cleanLabel.toLowerCase()
+      )
+    )
+    .map((f) => ({ criteria: f.criteria, action: f.action }));
+
+  const otherDescriptions = input.existingLabelDescriptions
+    ? Object.fromEntries(
+        Object.entries(input.existingLabelDescriptions).map(([k, v]) => [k, v.description])
+      )
+    : {};
+
+  const prompt = [
+    'You are an expert Gmail organization assistant.',
+    `Write a clear, concise, actionable description (2-3 sentences) defining what the Gmail label "${cleanLabel}" should do based on the user's request.`,
+    '',
+    'Guidelines:',
+    '- Specify clearly what kinds of emails/senders belong in this label, any important exclusions to avoid overlap with sibling labels, and default handling (e.g., Skip Inbox / Mark read / Star).',
+    '- Write in the same language as the user prompt.',
+    '- Keep it crisp and directly usable as a rule specification for future automated email categorization.',
+    '',
+    `Target Label: ${cleanLabel}`,
+    `User Prompt: ${input.userPrompt.trim()}`,
+    `Existing User Labels (${userLabels.length}): ${userLabels.length > 0 ? userLabels.join(', ') : '(none)'}`,
+    `Existing Filters for "${cleanLabel}": ${relatedFilters.length > 0 ? JSON.stringify(relatedFilters) : '(none)'}`,
+    `Other Saved Label Descriptions: ${Object.keys(otherDescriptions).length > 0 ? JSON.stringify(otherDescriptions) : '(none)'}`,
+  ].join('\n');
+
+  const model = input.model.trim() || 'gemini-3.8-flash';
+  const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey.trim())}`;
+
+  const response = await fetchFn(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.2,
+        responseMimeType: 'application/json',
+        responseSchema: LABEL_DESCRIPTION_SCHEMA,
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const errBody = (await response.json()) as { error?: { message?: string } };
+      if (errBody?.error?.message) detail = errBody.error.message;
+    } catch {
+      // Ignore
+    }
+    throw new Error(`Gemini API error: ${detail}`);
+  }
+
+  const data = (await response.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!rawText) {
+    throw new Error('Gemini returned an empty description.');
+  }
+
+  let parsed: { description?: string };
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('Gemini returned invalid JSON for label description.');
+  }
+
+  const description = (parsed.description || '').trim();
+  if (!description) {
+    throw new Error('Gemini returned an empty description.');
+  }
+
+  return { labelName: cleanLabel, description };
 }
 
 export async function refineLabelingRules(

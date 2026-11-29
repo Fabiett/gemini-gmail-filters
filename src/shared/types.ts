@@ -86,6 +86,11 @@ export type LabelSenderNotesMap = Record<
   Record<string, { note: string; updatedAt: number }>
 >;
 
+export type LabelDescriptionsMap = Record<
+  string,
+  { description: string; updatedAt: number }
+>;
+
 export interface RuleCriteria {
   from?: string;
   to?: string;
@@ -194,6 +199,11 @@ export type ExtensionMessage =
   | { type: 'GET_SETTINGS' }
   | { type: 'SAVE_SETTINGS'; settings: Partial<ExtensionSettings> }
   | { type: 'GET_LABEL_NOTES' }
+  | { type: 'GET_USER_LABELS' }
+  | { type: 'GET_LABEL_DESCRIPTIONS' }
+  | { type: 'SAVE_LABEL_DESCRIPTION'; labelName: string; description: string }
+  | { type: 'DELETE_LABEL_DESCRIPTION'; labelName: string }
+  | { type: 'GENERATE_LABEL_DESCRIPTION'; labelName: string; userPrompt: string }
   | { type: 'GET_AUTH_STATUS' }
   | { type: 'SIGN_IN' }
   | { type: 'SIGN_OUT' }

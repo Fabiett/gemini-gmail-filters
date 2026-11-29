@@ -1,6 +1,9 @@
 import {
+  deleteLabelDescription,
+  loadLabelDescriptions,
   loadLabelNotes,
   loadSettings,
+  saveLabelDescription,
   saveLabelSenderNotes,
   saveSettings,
 } from '../shared/storage';
@@ -14,6 +17,7 @@ import {
   RefactorAnalysisResult,
 } from '../shared/types';
 import {
+  generateLabelDescription,
   generateLabelingRules,
   generateRefactorSuggestions,
   refineLabelingRules,
@@ -55,6 +59,72 @@ async function handleMessage(
 
     case 'GET_LABEL_NOTES': {
       return loadLabelNotes();
+    }
+
+    case 'GET_LABEL_DESCRIPTIONS': {
+      return loadLabelDescriptions();
+    }
+
+    case 'SAVE_LABEL_DESCRIPTION': {
+      return saveLabelDescription(message.labelName, message.description);
+    }
+
+    case 'DELETE_LABEL_DESCRIPTION': {
+      return deleteLabelDescription(message.labelName);
+    }
+
+    case 'GET_USER_LABELS': {
+      const token = await getValidAccessToken();
+      if (!token) {
+        return [];
+      }
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        const labels = await gmail.listLabels();
+        return labels
+          .filter((l) => l.type === 'user')
+          .sort((a, b) => a.name.localeCompare(b.name));
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
+    case 'GENERATE_LABEL_DESCRIPTION': {
+      const settings = await loadSettings();
+      if (!settings.geminiApiKey) {
+        throw new Error('Please add your Gemini API key in Settings first.');
+      }
+      const token = await getValidAccessToken();
+      let existingLabels: Awaited<ReturnType<GmailApiClient['listLabels']>> = [];
+      let existingFilters: Awaited<ReturnType<GmailApiClient['listFilters']>> = [];
+      if (token) {
+        const gmail = new GmailApiClient(token.accessToken);
+        try {
+          [existingLabels, existingFilters] = await Promise.all([
+            gmail.listLabels(),
+            gmail.listFilters(),
+          ]);
+        } catch (err) {
+          if (err instanceof GmailAuthError) {
+            await signOutFromGoogle();
+          }
+          // Non-fatal: still generate description even if Gmail fetch fails
+        }
+      }
+      const existingLabelDescriptions = await loadLabelDescriptions();
+      onProgress?.(`Generating description for ${message.labelName}...`);
+      return generateLabelDescription({
+        apiKey: settings.geminiApiKey,
+        model: settings.geminiModel,
+        labelName: message.labelName,
+        userPrompt: message.userPrompt,
+        existingLabels,
+        existingFilters,
+        existingLabelDescriptions,
+      });
     }
 
     case 'GET_AUTH_STATUS': {
@@ -100,11 +170,13 @@ async function handleMessage(
 
       try {
         onProgress?.('Reading labels & existing filters...');
-        const [existingLabels, existingFilters, existingLabelNotes] = await Promise.all([
-          gmail.listLabels(),
-          gmail.listFilters(),
-          loadLabelNotes(),
-        ]);
+        const [existingLabels, existingFilters, existingLabelNotes, existingLabelDescriptions] =
+          await Promise.all([
+            gmail.listLabels(),
+            gmail.listFilters(),
+            loadLabelNotes(),
+            loadLabelDescriptions(),
+          ]);
 
         const labelIdToName = new Map<string, string>();
         for (const l of existingLabels) {
@@ -139,6 +211,7 @@ async function handleMessage(
           existingLabels,
           existingFilters,
           existingLabelNotes,
+          existingLabelDescriptions,
           customInstructions: message.options?.customInstructions ?? settings.customInstructions,
         });
 

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildGeminiPrompt, generateLabelingRules, refineLabelingRules } from '../../src/background/gemini-api';
+import {
+  buildGeminiPrompt,
+  generateLabelDescription,
+  generateLabelingRules,
+  refineLabelingRules,
+} from '../../src/background/gemini-api';
 import { EmailSummary, GmailLabel } from '../../src/shared/types';
 
 const sampleEmails: EmailSummary[] = [
@@ -215,5 +220,55 @@ describe('gemini-api', () => {
     expect(refined.rules[0].actions.labelName).toBe('Work/GitHub');
     expect(refined.rules[0].actions.archive).toBe(false);
     expect(refined.rules[0].selected).toBe(true);
+  });
+
+  it('generates a label description from a user prompt and includes saved descriptions in prompts', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      description:
+                        'Captures bank transfers, card alerts, and payment receipts. Excludes marketing promotions and always skips the inbox.',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const res = await generateLabelDescription(
+      {
+        apiKey: 'test-key',
+        model: 'gemini-3.8-flash',
+        labelName: 'Finance/Banking',
+        userPrompt: 'Bank transfers and card alerts, skip inbox',
+        existingLabels,
+        existingFilters: [],
+      },
+      fetchMock
+    );
+
+    expect(res.labelName).toBe('Finance/Banking');
+    expect(res.description).toContain('bank transfers');
+
+    const prompt = buildGeminiPrompt({
+      emails: sampleEmails,
+      existingLabels,
+      existingFilters: [],
+      existingLabelDescriptions: {
+        'Finance/Banking': { description: res.description, updatedAt: Date.now() },
+      },
+    });
+    expect(prompt).toContain('User Label Descriptions');
+    expect(prompt).toContain('Captures bank transfers');
   });
 });
