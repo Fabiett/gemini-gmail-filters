@@ -32,6 +32,9 @@ The software organizes Gmail around **meaning**, not raw filter syntax:
 - **No Google Automatic Categories:**
   - Never rely on or generate rules targeting Google's automatic categories (`category:promotions`, `category:updates`, `category:social`, `category:forums`, `CATEGORY_*`).
   - Strip automatic Google category labels when retroactively organizing emails.
+- **Default `Unlabeled` Visual Marker:**
+  - A default catch-all rule (`has:nouserlabels` → adds `Unlabeled`, kept in Inbox) makes uncategorized emails immediately visible at a glance in Gmail.
+  - `Unlabeled` is a transient **status marker**, not a semantic category: analysis still includes `(has:nouserlabels OR label:"Unlabeled")`, `Auto-Describe All` ignores `Unlabeled`, and applying any real label automatically removes `Unlabeled`.
 
 ---
 

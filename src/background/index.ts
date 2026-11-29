@@ -27,7 +27,7 @@ import {
   proposeLabelLogicChanges,
   refineLabelingRules,
 } from './gemini-api';
-import { GmailApiClient, GmailAuthError } from './gmail-api';
+import { GmailApiClient, GmailAuthError, UNLABELED_LABEL_NAME } from './gmail-api';
 import {
   getOAuthRedirectUri,
   getValidAccessToken,
@@ -172,10 +172,13 @@ async function handleMessage(
           ]);
 
         onProgress?.('Asking Gemini to describe all labels & exceptions...');
+        const semanticLabels = existingLabels.filter(
+          (l) => l.name.toLowerCase() !== UNLABELED_LABEL_NAME.toLowerCase()
+        );
         return await generateAllLabelDescriptions({
           apiKey: settings.geminiApiKey,
           model: settings.geminiModel,
-          existingLabels,
+          existingLabels: semanticLabels,
           existingFilters,
           existingLabelNotes,
           existingLabelDescriptions,
@@ -242,7 +245,7 @@ async function handleMessage(
       const rawQuery = (message.options?.query ?? '').trim();
       const effectiveQuery =
         skipLabeled && !/\bhas:nouserlabels\b/i.test(rawQuery)
-          ? `${rawQuery} has:nouserlabels`.trim()
+          ? `${rawQuery} (has:nouserlabels OR label:"${UNLABELED_LABEL_NAME}")`.trim()
           : rawQuery;
 
       try {
@@ -255,12 +258,27 @@ async function handleMessage(
             loadLabelDescriptions(),
           ]);
 
+        // Ensure the default "Unlabeled" catch-all visual marker rule exists (non-fatal)
+        await gmail
+          .ensureUnlabeledRule({
+            applyRetroactively: false,
+            existingLabels,
+            existingFilters,
+          })
+          .catch(() => {});
+
         const labelIdToName = new Map<string, string>();
         for (const l of existingLabels) {
           labelIdToName.set(l.id, l.name);
         }
         const userLabelIds = new Set(
-          existingLabels.filter((l) => l.type === 'user').map((l) => l.id)
+          existingLabels
+            .filter(
+              (l) =>
+                l.type === 'user' &&
+                l.name.toLowerCase() !== UNLABELED_LABEL_NAME.toLowerCase()
+            )
+            .map((l) => l.id)
         );
 
         const collected = await gmail.collectSenderProfiledEmails({
@@ -434,8 +452,14 @@ async function handleMessage(
 
       const gmail = new GmailApiClient(token.accessToken);
       try {
+        const existingLabels = await gmail.listLabels();
+        const unlabeledId = existingLabels.find(
+          (l) => l.type === 'user' && l.name.toLowerCase() === UNLABELED_LABEL_NAME.toLowerCase()
+        )?.id;
         const result = await gmail.applyRule(message.rule, {
           applyRetroactively: Boolean(message.applyRetroactively),
+          existingLabels,
+          unlabeledLabelId: unlabeledId,
         });
         if (message.rule.senderNotes && message.rule.senderNotes.length > 0) {
           await saveLabelSenderNotes(result.labelName, message.rule.senderNotes);
@@ -538,6 +562,24 @@ async function handleMessage(
       }
     }
 
+    case 'ENSURE_UNLABELED_RULE': {
+      const token = await getValidAccessToken();
+      if (!token) {
+        throw new Error('Please connect your Gmail account first.');
+      }
+      const gmail = new GmailApiClient(token.accessToken);
+      try {
+        return await gmail.ensureUnlabeledRule({
+          applyRetroactively: message.applyRetroactively !== false,
+        });
+      } catch (err) {
+        if (err instanceof GmailAuthError) {
+          await signOutFromGoogle();
+        }
+        throw err;
+      }
+    }
+
     case 'APPLY_RULES_BATCH': {
       const token = await getValidAccessToken();
       if (!token) {
@@ -547,11 +589,15 @@ async function handleMessage(
       const gmail = new GmailApiClient(token.accessToken);
       try {
         const existingLabels = await gmail.listLabels();
+        const unlabeledId = existingLabels.find(
+          (l) => l.type === 'user' && l.name.toLowerCase() === UNLABELED_LABEL_NAME.toLowerCase()
+        )?.id;
         const results: ApplyRuleResult[] = [];
         for (const rule of message.rules) {
           const res = await gmail.applyRule(rule, {
             applyRetroactively: Boolean(message.applyRetroactively),
             existingLabels,
+            unlabeledLabelId: unlabeledId,
           });
           if (res.labelCreated) {
             existingLabels.push({ id: res.labelId, name: res.labelName, type: 'user' });

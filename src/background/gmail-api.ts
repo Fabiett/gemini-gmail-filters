@@ -11,6 +11,8 @@ import { extractSenderEmail } from './sender-profiler';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
+export const UNLABELED_LABEL_NAME = 'Unlabeled';
+
 const GOOGLE_AUTO_CATEGORY_LABELS = [
   'CATEGORY_PROMOTIONS',
   'CATEGORY_SOCIAL',
@@ -418,9 +420,13 @@ export class GmailApiClient {
     };
   }
 
-  async createFilter(rule: ProposedLabelRule, labelId: string): Promise<GmailFilter> {
+  async createFilter(
+    rule: ProposedLabelRule,
+    labelId: string,
+    unlabeledLabelId?: string
+  ): Promise<GmailFilter> {
     const criteria = toGmailFilterCriteria(rule.criteria);
-    const action = buildFilterAction(rule, labelId);
+    const action = buildFilterAction(rule, labelId, unlabeledLabelId);
 
     return this.request<GmailFilter>('/settings/filters', {
       method: 'POST',
@@ -431,7 +437,8 @@ export class GmailApiClient {
   async applyRuleRetroactively(
     rule: ProposedLabelRule,
     labelId: string,
-    maxMessages: number = 100
+    maxMessages: number = 100,
+    unlabeledLabelId?: string
   ): Promise<number> {
     const query = buildGmailSearchQuery(rule.criteria);
     if (!query) return 0;
@@ -446,7 +453,7 @@ export class GmailApiClient {
     const ids = (listRes?.messages ?? []).map((m) => m.id);
     if (ids.length === 0) return 0;
 
-    const action = buildFilterAction(rule, labelId);
+    const action = buildFilterAction(rule, labelId, unlabeledLabelId);
     const removeLabelIds = Array.from(
       new Set([...(action.removeLabelIds ?? []), ...GOOGLE_AUTO_CATEGORY_LABELS])
     );
@@ -464,14 +471,27 @@ export class GmailApiClient {
 
   async applyRule(
     rule: ProposedLabelRule,
-    options: { applyRetroactively?: boolean; existingLabels?: GmailLabel[] } = {}
+    options: {
+      applyRetroactively?: boolean;
+      existingLabels?: GmailLabel[];
+      unlabeledLabelId?: string;
+    } = {}
   ): Promise<ApplyRuleResult> {
     const { label, created } = await this.ensureLabel(rule.actions.labelName, options.existingLabels);
-    const filter = await this.createFilter(rule, label.id);
+    const removeUnlabeledId =
+      options.unlabeledLabelId && options.unlabeledLabelId !== label.id
+        ? options.unlabeledLabelId
+        : undefined;
+    const filter = await this.createFilter(rule, label.id, removeUnlabeledId);
 
     let retroactiveModifiedCount = 0;
     if (options.applyRetroactively) {
-      retroactiveModifiedCount = await this.applyRuleRetroactively(rule, label.id);
+      retroactiveModifiedCount = await this.applyRuleRetroactively(
+        rule,
+        label.id,
+        100,
+        removeUnlabeledId
+      );
     }
 
     return {
@@ -481,6 +501,76 @@ export class GmailApiClient {
       labelCreated: created,
       filterId: filter.id,
       retroactiveModifiedCount,
+    };
+  }
+
+  async ensureUnlabeledRule(
+    options: {
+      applyRetroactively?: boolean;
+      maxMessages?: number;
+      existingLabels?: GmailLabel[];
+      existingFilters?: GmailFilter[];
+    } = {}
+  ): Promise<{
+    labelId: string;
+    labelCreated: boolean;
+    filterId: string;
+    filterCreated: boolean;
+    taggedMessagesCount: number;
+  }> {
+    const labels = options.existingLabels ?? (await this.listLabels());
+    const { label, created: labelCreated } = await this.ensureLabel(UNLABELED_LABEL_NAME, labels);
+    const filters = options.existingFilters ?? (await this.listFilters());
+
+    const existingCatchAll = filters.find(
+      (f) =>
+        /\bhas:nouserlabels\b/i.test(f.criteria.query ?? '') &&
+        (f.action.addLabelIds ?? []).includes(label.id)
+    );
+
+    let filterId = existingCatchAll?.id ?? '';
+    let filterCreated = false;
+    if (!existingCatchAll) {
+      const createdFilter = await this.request<GmailFilter>('/settings/filters', {
+        method: 'POST',
+        body: JSON.stringify({
+          criteria: { query: 'has:nouserlabels' },
+          action: { addLabelIds: [label.id] },
+        }),
+      });
+      filterId = createdFilter.id;
+      filterCreated = true;
+    }
+
+    let taggedMessagesCount = 0;
+    if (options.applyRetroactively) {
+      const params = new URLSearchParams({
+        maxResults: String(options.maxMessages ?? 100),
+        q: 'in:inbox has:nouserlabels',
+      });
+      const listRes = await this.request<{ messages?: Array<{ id: string }> } | undefined>(
+        `/messages?${params.toString()}`
+      );
+      const ids = (listRes?.messages ?? []).map((m) => m.id);
+      if (ids.length > 0) {
+        await this.request<void>('/messages/batchModify', {
+          method: 'POST',
+          body: JSON.stringify({
+            ids,
+            addLabelIds: [label.id],
+            removeLabelIds: [],
+          }),
+        });
+        taggedMessagesCount = ids.length;
+      }
+    }
+
+    return {
+      labelId: label.id,
+      labelCreated,
+      filterId,
+      filterCreated,
+      taggedMessagesCount,
     };
   }
 
@@ -629,7 +719,11 @@ export class GmailApiClient {
   }
 }
 
-export function buildFilterAction(rule: ProposedLabelRule, labelId: string): GmailFilterAction {
+export function buildFilterAction(
+  rule: ProposedLabelRule,
+  labelId: string,
+  unlabeledLabelId?: string
+): GmailFilterAction {
   const addLabelIds: string[] = [labelId];
   const removeLabelIds: string[] = [];
 
@@ -644,6 +738,9 @@ export function buildFilterAction(rule: ProposedLabelRule, labelId: string): Gma
   }
   if (rule.actions.neverSpam) {
     removeLabelIds.push('SPAM');
+  }
+  if (unlabeledLabelId && unlabeledLabelId !== labelId) {
+    removeLabelIds.push(unlabeledLabelId);
   }
 
   const action: GmailFilterAction = { addLabelIds };

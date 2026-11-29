@@ -249,6 +249,10 @@ export type ExtensionMessage =
       days: number;
     }
   | {
+      type: 'ENSURE_UNLABELED_RULE';
+      applyRetroactively?: boolean;
+    }
+  | {
       type: 'APPLY_RULES_BATCH';
       rules: ProposedLabelRule[];
       applyRetroactively?: boolean;

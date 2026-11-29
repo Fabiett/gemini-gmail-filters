@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GmailApiClient, GmailAuthError, parseMessageMetadata } from '../../src/background/gmail-api';
+import {
+  buildFilterAction,
+  GmailApiClient,
+  GmailAuthError,
+  parseMessageMetadata,
+} from '../../src/background/gmail-api';
 import { ProposedLabelRule } from '../../src/shared/types';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -148,5 +153,51 @@ describe('GmailApiClient', () => {
     const profile = await client.getProfile();
     expect(profile.emailAddress).toBe('ok@gmail.com');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('creates default Unlabeled catch-all filter and removes Unlabeled when applying a real rule', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // ensureLabel('Unlabeled') -> create label
+      .mockResolvedValueOnce(jsonResponse({ id: 'L_unlabeled', name: 'Unlabeled', type: 'user' }))
+      // create catch-all filter
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: 'f_unlabeled',
+          criteria: { query: 'has:nouserlabels' },
+          action: { addLabelIds: ['L_unlabeled'] },
+        })
+      )
+      // list in:inbox has:nouserlabels
+      .mockResolvedValueOnce(jsonResponse({ messages: [{ id: 'm10' }, { id: 'm11' }] }))
+      // batchModify to tag Unlabeled
+      .mockResolvedValueOnce(jsonResponse(null, 204));
+
+    const client = new GmailApiClient('tok', fetchMock);
+    const res = await client.ensureUnlabeledRule({
+      applyRetroactively: true,
+      existingLabels: [],
+      existingFilters: [],
+    });
+    expect(res.labelCreated).toBe(true);
+    expect(res.filterCreated).toBe(true);
+    expect(res.taggedMessagesCount).toBe(2);
+
+    // Applying a real rule should automatically strip Unlabeled
+    const action = buildFilterAction(
+      {
+        id: 'r2',
+        title: 'Dev',
+        reasoning: 'Dev alerts',
+        confidence: 'high',
+        criteria: { from: 'a@github.com' },
+        actions: { labelName: 'Dev', archive: false, markRead: false, star: false, neverSpam: false },
+        matchedSubjects: [],
+      },
+      'L_dev',
+      'L_unlabeled'
+    );
+    expect(action.addLabelIds).toEqual(['L_dev']);
+    expect(action.removeLabelIds).toEqual(['L_unlabeled']);
   });
 });

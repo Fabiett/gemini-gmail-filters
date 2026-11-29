@@ -987,7 +987,11 @@ class LabelStudioApp {
         <div class="gmail-row-subj">${msg.subject}</div>
         <div class="row-between">
           <span class="gmail-row-snip">${msg.snippet}</span>
-          ${msg.label ? `<span class="badge badge-accent" style="font-size:10.5px">${msg.label}</span>` : ''}
+          ${
+            msg.label
+              ? `<span class="badge badge-accent" style="font-size:10.5px">${msg.label}</span>`
+              : `<span class="badge badge-warn" style="font-size:10.5px">Unlabeled</span>`
+          }
         </div>
       `;
       row.addEventListener('click', () => {

@@ -2534,7 +2534,43 @@ export class GmailFilterPanel {
     const mInfo = this.doc.createElement('p');
     mInfo.className = 'ggf-help-text';
     mInfo.textContent = `Synced with Gmail localStorage: ${descCount} label description(s) · ${totalSenders} sender profile note(s).`;
-    memoryCard.append(mHeading, mInfo);
+
+    const unlabeledRow = this.doc.createElement('div');
+    unlabeledRow.className = 'ggf-row-between';
+    const unlabeledText = this.doc.createElement('span');
+    unlabeledText.className = 'ggf-help-text';
+    unlabeledText.textContent =
+      'Default "Unlabeled" marker: tags uncategorized mail so you can spot it at a glance.';
+    const unlabeledBtn = this.doc.createElement('button');
+    unlabeledBtn.type = 'button';
+    unlabeledBtn.className = 'ggf-btn ggf-btn-outlined ggf-btn-sm';
+    unlabeledBtn.dataset.testid = 'ensure-unlabeled-btn';
+    unlabeledBtn.disabled = this.aligningInbox || !this.authStatus.signedIn;
+    unlabeledBtn.textContent = 'Tag Unlabeled Mail';
+    unlabeledBtn.addEventListener('click', async () => {
+      this.aligningInbox = true;
+      this.loadingMessage = 'Setting up Unlabeled visual marker...';
+      this.errorBanner = null;
+      this.successBanner = null;
+      this.render();
+      try {
+        const res = await this.callBg<{
+          filterCreated: boolean;
+          taggedMessagesCount: number;
+        }>({ type: 'ENSURE_UNLABELED_RULE', applyRetroactively: true });
+        const filterNote = res.filterCreated ? 'Created default "Unlabeled" filter' : '"Unlabeled" filter active';
+        this.successBanner = `${filterNote} · tagged ${res.taggedMessagesCount} uncategorized email(s).`;
+      } catch (err) {
+        this.errorBanner = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.aligningInbox = false;
+        this.loadingMessage = '';
+        this.render();
+      }
+    });
+    unlabeledRow.append(unlabeledText, unlabeledBtn);
+
+    memoryCard.append(mHeading, mInfo, unlabeledRow);
 
     const senderDetails = this.doc.createElement('details');
     senderDetails.className = 'ggf-details';
