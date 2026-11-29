@@ -171,6 +171,71 @@ function createInitialProposals() {
   ];
 }
 
+function createMockGmailMessages() {
+  return [
+    {
+      id: 'm1',
+      sender: 'notifications@vercel.com',
+      senderName: 'Vercel',
+      subject: 'Failed production deployment on gemini-gmail-filters',
+      snippet: 'Build exited with status 1 on branch main — inspect deployment logs.',
+      body: 'Hi team,\n\nYour latest production deployment on gemini-gmail-filters encountered a build error.\nCommit: 5b15a3d · Environment: Production.\n\nInspect the logs in the Vercel dashboard.',
+      date: '18:14',
+      label: null,
+    },
+    {
+      id: 'm2',
+      sender: 'auto-confirm@amazon.it',
+      senderName: 'Amazon.it',
+      subject: 'Prime Day: Up to 40% off electronics today only!',
+      snippet: 'Flash deals picked for you on keyboards, monitors, and USB-C hubs.',
+      body: 'Don\'t miss our biggest Prime Day discounts!\nUp to 40% off selected tech accessories, valid until midnight tonight.',
+      date: '17:42',
+      label: null,
+    },
+    {
+      id: 'm3',
+      sender: 'notifications@github.com',
+      senderName: 'GitHub',
+      subject: '[Fabiett/gemini-gmail-filters] Merged PR #12: Coherence Shield',
+      snippet: 'Pull request #12 was merged into main by Fabiett.',
+      body: 'Merged #12 into main.\nAll 29 unit tests and Playwright E2E checks passed.',
+      date: '16:50',
+      label: 'Dev',
+    },
+    {
+      id: 'm4',
+      sender: 'changelog@linear.app',
+      senderName: 'Linear Changelog',
+      subject: 'Linear Changelog: Cycles & Triage Intelligence',
+      snippet: 'Monthly product release notes, API webhooks, and GitHub sync improvements.',
+      body: 'This month in Linear:\n- Faster triage automation\n- New GraphQL webhook filters\n- Improved GitHub PR linking',
+      date: '14:15',
+      label: null,
+    },
+    {
+      id: 'm5',
+      sender: 'segreteria@unica.it',
+      senderName: 'Università di Cagliari',
+      subject: 'Calendario esami sessione invernale 2026',
+      snippet: 'Sono disponibili le date ufficiali degli appelli del dipartimento.',
+      body: 'Gentile studente,\nsono state pubblicate le date ufficiali degli esami della sessione invernale sul portale Esse3.',
+      date: 'Yesterday',
+      label: 'UniCa',
+    },
+    {
+      id: 'm6',
+      sender: 'dan@tldrnewsletter.com',
+      senderName: 'TLDR AI',
+      subject: 'TLDR AI: New reasoning benchmarks & Firefox MV3 tips',
+      snippet: 'Daily 5-minute roundup of AI engineering, browser extensions, and open-source tools.',
+      body: 'Good morning!\nHere are today\'s top stories in AI engineering and web platform updates.',
+      date: 'Yesterday',
+      label: 'Newsletters',
+    },
+  ];
+}
+
 function readLS(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
@@ -210,6 +275,7 @@ class LabelStudioApp {
     });
 
     this.state = {
+      surface: 'gmail', // 'gmail' (Mock Gmail + Companion) | 'studio' (Main Extension Page)
       step: 'setup', // 'setup' | 'labels' | 'organize' | 'memory'
       theme: savedSettings.theme || 'light',
       mode: savedSettings.mode || 'sandbox',
@@ -217,6 +283,10 @@ class LabelStudioApp {
       email: savedSettings.email || 'sandbox.user@gmail.com',
       descriptions: readLS(LS_DESCRIPTIONS_KEY, DEFAULT_DESCRIPTIONS),
       senderNotes: readLS(LS_SENDER_NOTES_KEY, DEFAULT_SENDER_NOTES),
+      gmailMessages: createMockGmailMessages(),
+      selectedMessageId: 'm1',
+      companionOpen: true,
+      snoozed: false,
       logicPrompt: '',
       labelProposals: [],
       proposals: createInitialProposals(),
@@ -257,9 +327,26 @@ class LabelStudioApp {
   }
 
   setStep(step) {
+    this.state.surface = 'studio';
     this.state.step = step;
     this.render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  setSurface(surface) {
+    this.state.surface = surface;
+    this.render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  findKnownSender(senderEmail) {
+    const target = (senderEmail || '').trim().toLowerCase();
+    for (const [labelName, bucket] of Object.entries(this.state.senderNotes)) {
+      if (bucket && bucket[target]) {
+        return { labelName, note: bucket[target].note };
+      }
+    }
+    return null;
   }
 
   toggleTheme() {
@@ -328,9 +415,12 @@ class LabelStudioApp {
         this.state.senderNotes = nextNotes;
         writeLS(LS_SENDER_NOTES_KEY, nextNotes);
       }
-      // Update any pending mail proposals targeting oldName
+      // Update any pending mail proposals & mock Gmail messages targeting oldName
       for (const p of this.state.proposals) {
         if (p.targetLabel === oldName) p.targetLabel = newName;
+      }
+      for (const m of this.state.gmailMessages) {
+        if (m.label === oldName) m.label = newName;
       }
     }
 
@@ -380,6 +470,11 @@ class LabelStudioApp {
     writeLS(LS_SENDER_NOTES_KEY, nextNotes);
 
     prop.applied = true;
+    for (const m of this.state.gmailMessages) {
+      if (m.sender.toLowerCase() === prop.sender.toLowerCase()) {
+        m.label = prop.targetLabel;
+      }
+    }
     this.state.coherenceOpenId = null;
     this.notify(
       `Applied "${prop.targetLabel}" for ${prop.sender} (${prop.archive ? 'Skips Inbox' : 'Stays in Inbox'}) & saved sender note.`
@@ -516,6 +611,45 @@ class LabelStudioApp {
       this.root.appendChild(toastWrap);
     }
 
+    // Prototype Top Switcher Bar (Gmail + Companion <-> Main Extension Studio Page)
+    const protoBar = document.createElement('div');
+    protoBar.className = 'proto-bar';
+    protoBar.innerHTML = `
+      <div class="proto-tabs" role="tablist">
+        <button type="button" class="proto-tab" id="tab-gmail-surface" role="tab" aria-selected="${this.state.surface === 'gmail'}">
+          <span>Gmail + Companion</span>
+          ${pendingProposals > 0 && !this.state.snoozed ? `<span class="badge badge-warn">${pendingProposals}</span>` : ''}
+        </button>
+        <button type="button" class="proto-tab" id="tab-studio-surface" role="tab" aria-selected="${this.state.surface === 'studio'}">
+          <span>✦ Gemini Label Studio (Main Extension Page)</span>
+        </button>
+      </div>
+      <div class="row">
+        <span class="proto-hint">Live linked prototype · same localStorage</span>
+        <button type="button" class="btn btn-outlined btn-sm" id="top-theme-btn">
+          ${this.state.theme === 'dark' ? 'Light' : 'Dark'}
+        </button>
+      </div>
+    `;
+    protoBar.querySelector('#tab-gmail-surface').addEventListener('click', () =>
+      this.setSurface('gmail')
+    );
+    protoBar.querySelector('#tab-studio-surface').addEventListener('click', () =>
+      this.setSurface('studio')
+    );
+    protoBar.querySelector('#top-theme-btn').addEventListener('click', () => this.toggleTheme());
+    this.root.appendChild(protoBar);
+
+    if (this.state.surface === 'gmail') {
+      this.root.appendChild(
+        this.renderGmailCompanionView({ labelCount, pendingProposals, senderCount })
+      );
+      return;
+    }
+
+    const studioShell = document.createElement('div');
+    studioShell.className = 'app-shell';
+
     // Left Guided Journey Rail
     const rail = document.createElement('aside');
     rail.className = 'rail';
@@ -597,13 +731,16 @@ class LabelStudioApp {
       </div>
       <div class="rail-controls">
         <span class="muted">${this.state.email}</span>
-        <button type="button" class="btn btn-outlined btn-sm" id="theme-toggle-btn">
-          ${this.state.theme === 'dark' ? 'Light' : 'Dark'}
+        <button type="button" class="btn btn-outlined btn-sm" id="back-to-gmail-btn">
+          ← Gmail
         </button>
       </div>
     `;
+    railFooter.querySelector('#back-to-gmail-btn').addEventListener('click', () =>
+      this.setSurface('gmail')
+    );
     rail.appendChild(railFooter);
-    this.root.appendChild(rail);
+    studioShell.appendChild(rail);
 
     // Main Content Stage
     const stage = document.createElement('main');
@@ -614,9 +751,276 @@ class LabelStudioApp {
     else if (this.state.step === 'organize') stage.appendChild(this.renderOrganizeChapter());
     else stage.appendChild(this.renderMemoryChapter());
 
-    this.root.appendChild(stage);
+    studioShell.appendChild(stage);
+    this.root.appendChild(studioShell);
+  }
 
-    this.root.querySelector('#theme-toggle-btn')?.addEventListener('click', () => this.toggleTheme());
+  renderGmailCompanionView({ labelCount, pendingProposals, senderCount }) {
+    const frame = document.createElement('div');
+    frame.className = 'gmail-frame';
+
+    const selectedMsg =
+      this.state.gmailMessages.find((m) => m.id === this.state.selectedMessageId) ||
+      this.state.gmailMessages[0];
+
+    const pendingAlerts =
+      this.state.proposals.filter(
+        (p) => !p.applied && (p.coherenceStatus !== 'coherent' || p.divergenceWarning)
+      ).length + this.state.labelProposals.filter((lp) => !lp.saved).length;
+
+    const newSendersCount = this.state.proposals.filter(
+      (p) => !p.applied && p.coherenceStatus === 'coherent'
+    ).length;
+
+    // 1. Gmail Top Header with Integrated Companion Pill + Popover
+    const header = document.createElement('header');
+    header.className = 'gmail-header';
+
+    const pillCalm = this.state.snoozed || (pendingProposals === 0 && pendingAlerts === 0);
+    const pillLabel = this.state.snoozed
+      ? 'Quiet'
+      : pendingAlerts > 0
+        ? `${pendingProposals} to review · ${pendingAlerts} alert${pendingAlerts > 1 ? 's' : ''}`
+        : pendingProposals > 0
+          ? `${pendingProposals} new sender${pendingProposals > 1 ? 's' : ''}`
+          : 'All organized';
+
+    header.innerHTML = `
+      <div class="gmail-brand">
+        <span style="color:#ea4335;font-size:18px">M</span>
+        <span>Gmail</span>
+      </div>
+      <div class="gmail-search">Search mail (mock inbox synced with Label Studio)</div>
+      <div class="gmail-header-right">
+        <button type="button" class="companion-pill ${pillCalm ? 'calm' : ''}" id="companion-pill-btn" aria-expanded="${this.state.companionOpen}">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C13.2 7.4 16.6 10.8 22 12C16.6 13.2 13.2 16.6 12 22C10.8 16.6 7.4 13.2 2 12C7.4 10.8 10.8 7.4 12 2Z"/>
+          </svg>
+          <span>${pillLabel}</span>
+          ${!this.state.snoozed ? `<span class="companion-dot ${pendingAlerts === 0 ? 'ok' : ''}"></span>` : ''}
+        </button>
+      </div>
+    `;
+
+    const rightSlot = header.querySelector('.gmail-header-right');
+    header.querySelector('#companion-pill-btn').addEventListener('click', () => {
+      this.state.companionOpen = !this.state.companionOpen;
+      this.render();
+    });
+
+    // Companion Mini-Popover (all 5 features!)
+    if (this.state.companionOpen) {
+      const pop = document.createElement('div');
+      pop.className = 'companion-popover';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', 'Gemini Label Companion');
+
+      const known = selectedMsg ? this.findKnownSender(selectedMsg.sender) : null;
+      const msgProposal = selectedMsg
+        ? this.state.proposals.find(
+            (p) => !p.applied && p.sender.toLowerCase() === selectedMsg.sender.toLowerCase()
+          )
+        : null;
+
+      let contextHtml = '';
+      if (selectedMsg) {
+        if (msgProposal?.divergenceWarning) {
+          contextHtml = `
+            <div class="pop-section conflict">
+              <div class="row-between">
+                <strong style="font-size:12.5px">Open email · Divergence detected</strong>
+                <span class="badge badge-danger">Check</span>
+              </div>
+              <div class="muted" style="font-size:12px">
+                <code>${selectedMsg.sender}</code> is saved under <strong>${known?.labelName || 'Orders'}</strong>,
+                but this email looks like a promotional deal.
+              </div>
+              <div class="row">
+                <button type="button" class="btn btn-primary btn-sm" id="pop-review-open-btn">Review in Studio →</button>
+              </div>
+            </div>
+          `;
+        } else if (known) {
+          contextHtml = `
+            <div class="pop-section">
+              <div class="row-between">
+                <strong style="font-size:12.5px">Open email · Known sender</strong>
+                <span class="badge badge-inbox">→ ${known.labelName}</span>
+              </div>
+              <div class="muted" style="font-size:12px">
+                <code>${selectedMsg.sender}</code> — ${known.note}
+              </div>
+              <div class="row">
+                <button type="button" class="btn btn-outlined btn-sm" id="pop-edit-label-btn">Change label logic</button>
+              </div>
+            </div>
+          `;
+        } else {
+          contextHtml = `
+            <div class="pop-section accent">
+              <div class="row-between">
+                <strong style="font-size:12.5px">Open email · New sender</strong>
+                <span class="badge badge-accent">Unlabeled</span>
+              </div>
+              <div class="muted" style="font-size:12px">
+                <code>${selectedMsg.sender}</code> isn't classified yet.
+              </div>
+              <div class="row">
+                <button type="button" class="btn btn-primary btn-sm" id="pop-classify-open-btn">Classify with Gemini →</button>
+              </div>
+            </div>
+          `;
+        }
+      }
+
+      pop.innerHTML = `
+        <div class="pop-header">
+          <strong style="font-size:13.5px">✦ Gemini Companion</strong>
+          <label class="checkbox-row" style="font-size:12px;color:var(--text-muted)">
+            <input type="checkbox" id="pop-snooze-cb" ${this.state.snoozed ? 'checked' : ''} />
+            Quiet mode
+          </label>
+        </div>
+
+        ${contextHtml}
+
+        ${
+          newSendersCount > 0 || pendingProposals > 0
+            ? `
+          <div class="pop-section">
+            <div class="row-between">
+              <strong style="font-size:12.5px">New classifiable senders</strong>
+              <span class="badge badge-accent">${pendingProposals} ready</span>
+            </div>
+            <div class="muted" style="font-size:12px">
+              Unlabeled senders grouped &amp; ready for visual review (Inbox stays your main feed).
+            </div>
+            <div class="row">
+              <button type="button" class="btn btn-tonal btn-sm" id="pop-open-organize-btn">Review in Organize Mail →</button>
+            </div>
+          </div>
+        `
+            : ''
+        }
+
+        ${
+          pendingAlerts > 0
+            ? `
+          <div class="pop-section warn">
+            <div class="row-between">
+              <strong style="font-size:12.5px">Coherence &amp; label proposals</strong>
+              <span class="badge badge-warn">${pendingAlerts} waiting</span>
+            </div>
+            <div class="muted" style="font-size:12px">
+              Borderline matches, sender divergences, or label rename suggestions need your confirmation.
+            </div>
+            <div class="row">
+              <button type="button" class="btn btn-outlined btn-sm" id="pop-open-alerts-btn">Inspect decisions →</button>
+            </div>
+          </div>
+        `
+            : ''
+        }
+
+        <div class="pop-pulse">
+          <span>${labelCount} labels · ${senderCount} senders · Sync OK</span>
+          <button type="button" class="btn btn-primary btn-sm" id="pop-open-studio-btn">Open Studio</button>
+        </div>
+      `;
+
+      pop.querySelector('#pop-snooze-cb')?.addEventListener('change', (e) => {
+        this.state.snoozed = e.target.checked;
+        this.render();
+      });
+      pop.querySelector('#pop-review-open-btn')?.addEventListener('click', () => {
+        if (msgProposal) this.state.coherenceOpenId = msgProposal.id;
+        this.setStep('organize');
+      });
+      pop.querySelector('#pop-edit-label-btn')?.addEventListener('click', () =>
+        this.setStep('labels')
+      );
+      pop.querySelector('#pop-classify-open-btn')?.addEventListener('click', () =>
+        this.setStep('organize')
+      );
+      pop.querySelector('#pop-open-organize-btn')?.addEventListener('click', () =>
+        this.setStep('organize')
+      );
+      pop.querySelector('#pop-open-alerts-btn')?.addEventListener('click', () => {
+        const hasLabelProps = this.state.labelProposals.some((lp) => !lp.saved);
+        this.setStep(hasLabelProps ? 'labels' : 'organize');
+      });
+      pop.querySelector('#pop-open-studio-btn')?.addEventListener('click', () =>
+        this.setStep('setup')
+      );
+
+      rightSlot.appendChild(pop);
+    }
+
+    frame.appendChild(header);
+
+    // 2. Mock Gmail Body (Sidebar + Inbox List + Open Message Reader)
+    const body = document.createElement('div');
+    body.className = 'gmail-body';
+
+    const sidebar = document.createElement('aside');
+    sidebar.className = 'gmail-sidebar';
+    sidebar.innerHTML = `
+      <div class="gmail-nav-item active"><span>Inbox</span><span>${this.state.gmailMessages.length}</span></div>
+      <div class="muted" style="font-size:11px;font-weight:700;padding:10px 12px 4px;text-transform:uppercase">Labels</div>
+      ${Object.keys(this.state.descriptions)
+        .sort((a, b) => a.localeCompare(b))
+        .map((lbl) => `<div class="gmail-nav-item"><span>${lbl}</span></div>`)
+        .join('')}
+    `;
+    body.appendChild(sidebar);
+
+    const list = document.createElement('div');
+    list.className = 'gmail-list';
+    for (const msg of this.state.gmailMessages) {
+      const row = document.createElement('div');
+      row.className = `gmail-row ${msg.id === selectedMsg?.id ? 'selected' : ''}`;
+      row.innerHTML = `
+        <div class="gmail-row-top">
+          <strong>${msg.senderName}</strong>
+          <span class="muted" style="font-size:11.5px">${msg.date}</span>
+        </div>
+        <div class="gmail-row-subj">${msg.subject}</div>
+        <div class="row-between">
+          <span class="gmail-row-snip">${msg.snippet}</span>
+          ${msg.label ? `<span class="badge badge-accent" style="font-size:10.5px">${msg.label}</span>` : ''}
+        </div>
+      `;
+      row.addEventListener('click', () => {
+        this.state.selectedMessageId = msg.id;
+        this.state.companionOpen = true;
+        this.render();
+      });
+      list.appendChild(row);
+    }
+    body.appendChild(list);
+
+    const reader = document.createElement('section');
+    reader.className = 'gmail-reader';
+    if (selectedMsg) {
+      reader.innerHTML = `
+        <div class="gmail-reader-card">
+          <div class="row-between">
+            <h2 style="margin:0;font-size:18px">${selectedMsg.subject}</h2>
+            ${selectedMsg.label ? `<span class="badge badge-accent">${selectedMsg.label}</span>` : '<span class="badge badge-skip">Unlabeled</span>'}
+          </div>
+          <div class="muted">
+            <strong>${selectedMsg.senderName}</strong> &lt;<code>${selectedMsg.sender}</code>&gt; · ${selectedMsg.date}
+          </div>
+          <div style="white-space:pre-line;line-height:1.6;margin-top:6px">${selectedMsg.body}</div>
+          <div class="muted" style="font-size:12px;padding-top:12px;border-top:1px solid var(--border)">
+            Tip: click different emails on the left and watch the <strong>✦ Gemini Companion</strong> pill &amp; popover in the top bar adapt live to each sender.
+          </div>
+        </div>
+      `;
+    }
+    body.appendChild(reader);
+    frame.appendChild(body);
+    return frame;
   }
 
   renderSetupChapter() {

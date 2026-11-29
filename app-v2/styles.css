@@ -732,3 +732,327 @@ details.accordion summary::-webkit-details-marker {
     padding: 20px 18px 60px;
   }
 }
+
+/* Prototype Browser-Tab Switcher (Gmail + Companion <-> Label Studio) */
+.proto-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.proto-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 60;
+}
+
+.proto-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.proto-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.proto-tab:hover {
+  background: var(--surface-subtle);
+  color: var(--text);
+}
+
+.proto-tab[aria-selected='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.proto-hint {
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.app-shell {
+  min-height: calc(100vh - 49px);
+}
+
+.rail {
+  top: 49px;
+  height: calc(100vh - 49px);
+}
+
+/* Mock Gmail + Top-Header Companion Pill + Popover */
+.gmail-frame {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 49px);
+  background: var(--bg);
+}
+
+.gmail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  position: relative;
+}
+
+.gmail-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 16px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.gmail-search {
+  flex: 1;
+  max-width: 520px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 8px 16px;
+  color: var(--text-muted);
+  font-size: 13.5px;
+}
+
+.gmail-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: relative;
+}
+
+/* Companion Pill inside Gmail Header */
+.companion-pill {
+  appearance: none;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font);
+  font-size: 12.5px;
+  font-weight: 650;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: background 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+  white-space: nowrap;
+}
+
+.companion-pill:hover {
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-0.5px);
+}
+
+.companion-pill.calm {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+}
+
+.companion-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--amber);
+}
+
+.companion-dot.ok {
+  background: var(--green);
+}
+
+/* Companion Mini-Popover */
+.companion-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 372px;
+  max-width: calc(100vw - 24px);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  padding: 14px;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: slideIn 0.14s ease-out;
+}
+
+.pop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pop-section {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pop-section.warn {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+}
+
+.pop-section.conflict {
+  border-color: var(--rose-border);
+  background: var(--rose-soft);
+}
+
+.pop-section.accent {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.pop-pulse {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* Mock Gmail Body (Sidebar + Mail List + Reading Pane) */
+.gmail-body {
+  display: grid;
+  grid-template-columns: 200px 360px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.gmail-sidebar {
+  padding: 14px 10px;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gmail-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.gmail-nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.gmail-list {
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  overflow-y: auto;
+}
+
+.gmail-row {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: background 0.12s ease;
+}
+
+.gmail-row:hover {
+  background: var(--surface-subtle);
+}
+
+.gmail-row.selected {
+  background: var(--accent-soft);
+}
+
+.gmail-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.gmail-row-subj {
+  font-size: 12.5px;
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gmail-row-snip {
+  font-size: 12px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gmail-reader {
+  padding: 24px 28px;
+  background: var(--bg);
+  overflow-y: auto;
+}
+
+.gmail-reader-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+@media (max-width: 960px) {
+  .gmail-body {
+    grid-template-columns: 1fr;
+  }
+  .gmail-sidebar {
+    display: none;
+  }
+}
