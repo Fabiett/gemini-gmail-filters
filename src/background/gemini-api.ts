@@ -73,7 +73,7 @@ const RESPONSE_SCHEMA = {
                 type: 'STRING',
                 description: 'Gmail label to apply. Reuse an existing user label when appropriate, or suggest a clean hierarchical label like "Finance/Receipts".',
               },
-              archive: { type: 'BOOLEAN', description: 'Skip the inbox (true for automated digests/receipts/newsletters).' },
+              archive: { type: 'BOOLEAN', description: 'Skip the inbox so matching emails go straight to the label. Default to true unless the user explicitly asks to keep them in the inbox.' },
               markRead: { type: 'BOOLEAN', description: 'Mark as read automatically.' },
               star: { type: 'BOOLEAN', description: 'Star important emails.' },
               neverSpam: { type: 'BOOLEAN', description: 'Never send to Spam.' },
@@ -163,8 +163,9 @@ export function buildGeminiPrompt(input: Omit<GeminiRuleGenerationInput, 'apiKey
     '- NEVER propose a rule that duplicates or overlaps an existing filter rule.',
     '- For senders with HIGH or MEDIUM content coherence, prefer exact sender email matching (`from: "exact@sender.com"` or OR-separated exact senders like `"a@x.com OR b@y.com"`) rather than broad domain wildcards.',
     '- For senders with LOW content coherence (mixed topics from the same address), either add specific `subject` / `query` keywords to isolate one coherent stream, or skip creating a broad sender-only rule.',
+    '- ALWAYS set archive=true (Skip Inbox) by default so matching emails go straight to their label, unless the user explicitly asks to keep specific emails in the inbox.',
+    '- Do NOT use or rely on Google\'s automatic Gmail categories (never use `category:promotions`, `category:updates`, `category:social`, `category:forums`, or `CATEGORY_*` labels). Organize emails into clear, meaningful user labels based on the actual sender and purpose.',
     '- For EVERY rule, populate `senderNotes` with a concise 3-8 word note per exact sender explaining why that sender belongs in that label.',
-    '- Only set archive=true for low-urgency automated emails (newsletters, receipts, CI alerts) unless user preferences indicate otherwise.',
     '- Propose between 2 and 8 high-value rules (or fewer if the sample is very small or already well-covered).',
   ];
 
@@ -342,7 +343,7 @@ async function callGeminiForRules(
         },
         actions: {
           labelName,
-          archive: Boolean(r.actions?.archive),
+          archive: r.actions?.archive !== false,
           markRead: Boolean(r.actions?.markRead),
           star: Boolean(r.actions?.star),
           neverSpam: Boolean(r.actions?.neverSpam),
@@ -512,6 +513,8 @@ export function buildRefactorPrompt(
     'Guidelines:',
     '- Only propose high-value improvements; if the setup is already clean, return fewer actions or an empty list.',
     '- Always use exact existing label names for sourceLabelName and exact filter IDs for filterId.',
+    '- Default archive=true (Skip Inbox) on any updated filter so emails go straight to their label unless the user explicitly requests otherwise.',
+    '- Do NOT use Google\'s automatic Gmail categories (`category:*` or `CATEGORY_*`). If existing filters rely on Google automatic categories, propose replacing them with clean sender/content-based user labels.',
     '- Keep proposals safe and reversible where possible (prefer rename/merge over deleting useful filters).',
   ];
 
@@ -601,7 +604,7 @@ function normalizeRefactorActions(
         newActions: a.newActions?.labelName
           ? {
               labelName: sanitizeLabelName(a.newActions.labelName),
-              archive: Boolean(a.newActions.archive),
+              archive: a.newActions.archive !== false,
               markRead: Boolean(a.newActions.markRead),
               star: Boolean(a.newActions.star),
               neverSpam: Boolean(a.newActions.neverSpam),

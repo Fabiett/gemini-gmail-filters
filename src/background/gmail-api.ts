@@ -13,6 +13,13 @@ import { extractSenderEmail } from './sender-profiler';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
+const GOOGLE_AUTO_CATEGORY_LABELS = [
+  'CATEGORY_PROMOTIONS',
+  'CATEGORY_SOCIAL',
+  'CATEGORY_UPDATES',
+  'CATEGORY_FORUMS',
+];
+
 export class GmailAuthError extends Error {
   constructor(message = 'Gmail session expired. Please sign in again.') {
     super(message);
@@ -427,12 +434,15 @@ export class GmailApiClient {
     if (ids.length === 0) return 0;
 
     const action = buildFilterAction(rule, labelId);
+    const removeLabelIds = Array.from(
+      new Set([...(action.removeLabelIds ?? []), ...GOOGLE_AUTO_CATEGORY_LABELS])
+    );
     await this.request<void>('/messages/batchModify', {
       method: 'POST',
       body: JSON.stringify({
         ids,
         addLabelIds: action.addLabelIds ?? [],
-        removeLabelIds: action.removeLabelIds ?? [],
+        removeLabelIds,
       }),
     });
 
