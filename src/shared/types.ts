@@ -98,6 +98,12 @@ export interface ProposedLabelDescription {
   saved?: boolean;
 }
 
+export interface CoherenceCheckResult {
+  status: 'coherent' | 'needs_confirmation' | 'incoherent';
+  reason: string;
+  suggestedDescription?: string;
+}
+
 export interface RuleCriteria {
   from?: string;
   to?: string;
@@ -216,6 +222,11 @@ export type ExtensionMessage =
   | { type: 'DELETE_LABEL_DESCRIPTION'; labelName: string }
   | { type: 'GENERATE_LABEL_DESCRIPTION'; labelName: string; userPrompt: string }
   | { type: 'GENERATE_ALL_LABEL_DESCRIPTIONS' }
+  | {
+      type: 'CHECK_LABEL_COHERENCE';
+      labelName: string;
+      operationSummary: string;
+    }
   | { type: 'GET_AUTH_STATUS' }
   | { type: 'SIGN_IN' }
   | { type: 'SIGN_OUT' }

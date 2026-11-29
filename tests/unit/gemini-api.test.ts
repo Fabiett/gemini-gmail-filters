@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildGeminiPrompt,
+  checkOperationCoherence,
   generateAllLabelDescriptions,
   generateLabelDescription,
   generateLabelingRules,
@@ -323,5 +324,62 @@ describe('gemini-api', () => {
     expect(results[0].labelName).toBe('Dev');
     expect(results[0].description).toContain('Excludes TLDR');
     expect(results[0].selected).toBe(true);
+  });
+
+  it('checks operation coherence against saved label descriptions', async () => {
+    // 1. No saved description -> immediately coherent without calling Gemini
+    const noDescFetch = vi.fn<typeof fetch>();
+    const fast = await checkOperationCoherence(
+      {
+        apiKey: 'test-key',
+        model: 'gemini-3.8-flash',
+        labelName: 'UnconfiguredLabel',
+        operationSummary: 'from:a@b.com -> UnconfiguredLabel',
+        existingLabelDescriptions: {},
+      },
+      noDescFetch
+    );
+    expect(fast.status).toBe('coherent');
+    expect(noDescFetch).not.toHaveBeenCalled();
+
+    // 2. Borderline operation -> needs_confirmation with suggestedDescription
+    const borderlineFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      status: 'needs_confirmation',
+                      reason: 'Dev currently excludes newsletters, but this is an engineering changelog.',
+                      suggestedDescription:
+                        'Developer alerts, GitHub PRs, CI notifications, and official engineering changelogs. Excludes TLDR newsletters.',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const check = await checkOperationCoherence(
+      {
+        apiKey: 'test-key',
+        model: 'gemini-3.8-flash',
+        labelName: 'Dev',
+        operationSummary: 'from:changelog@vercel.com -> Dev',
+        existingLabelDescriptions: {
+          Dev: { description: 'Developer alerts and GitHub PRs. Excludes newsletters.', updatedAt: 1 },
+        },
+      },
+      borderlineFetch
+    );
+    expect(check.status).toBe('needs_confirmation');
+    expect(check.suggestedDescription).toContain('engineering changelogs');
   });
 });

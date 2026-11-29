@@ -5,6 +5,7 @@ import {
   ApplyRefactorResult,
   ApplyRuleResult,
   AuthStatus,
+  CoherenceCheckResult,
   DEFAULT_SETTINGS,
   ExtensionSettings,
   GmailLabel,
@@ -102,6 +103,16 @@ export class GmailFilterPanel {
   private descDraft = '';
   private proposedDescriptions: ProposedLabelDescription[] = [];
   private generatingDesc = false;
+  private coherenceReviews = new Map<
+    string,
+    {
+      labelName: string;
+      result: CoherenceCheckResult;
+      updateDescription: boolean;
+      showRedirect: boolean;
+      redirectPrompt: string;
+    }
+  >();
 
   constructor(options: PanelOptions = {}) {
     this.doc = options.doc ?? document;
@@ -383,13 +394,54 @@ export class GmailFilterPanel {
     }
   }
 
-  private async handleApplyRule(rule: ProposedLabelRule): Promise<void> {
+  private hasSavedDescription(labelName: string): boolean {
+    const target = labelName.trim().toLowerCase();
+    if (!target) return false;
+    return Object.keys(this.labelDescriptions).some((k) => k.trim().toLowerCase() === target);
+  }
+
+  private async handleApplyRule(
+    rule: ProposedLabelRule,
+    skipCoherenceCheck = false
+  ): Promise<void> {
     this.applyingRuleId = rule.id;
     this.errorBanner = null;
     this.successBanner = null;
     this.render();
 
     try {
+      if (!skipCoherenceCheck && this.hasSavedDescription(rule.actions.labelName)) {
+        const check = await this.callBg<CoherenceCheckResult>({
+          type: 'CHECK_LABEL_COHERENCE',
+          labelName: rule.actions.labelName,
+          operationSummary: `New filter "${rule.title}": criteria=${JSON.stringify(rule.criteria)}, label="${rule.actions.labelName}", archive=${rule.actions.archive}, reasoning="${rule.reasoning}"`,
+        });
+        if (check.status !== 'coherent') {
+          this.coherenceReviews.set(rule.id, {
+            labelName: rule.actions.labelName,
+            result: check,
+            updateDescription: check.status === 'needs_confirmation' && Boolean(check.suggestedDescription),
+            showRedirect: check.status === 'incoherent',
+            redirectPrompt: '',
+          });
+          return;
+        }
+      }
+
+      const pendingReview = this.coherenceReviews.get(rule.id);
+      if (
+        pendingReview?.updateDescription &&
+        pendingReview.result.suggestedDescription
+      ) {
+        this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
+          type: 'SAVE_LABEL_DESCRIPTION',
+          labelName: pendingReview.labelName,
+          description: pendingReview.result.suggestedDescription,
+        });
+        this.writePageLabelDescriptions(this.labelDescriptions);
+      }
+      this.coherenceReviews.delete(rule.id);
+
       const result = await this.callBg<ApplyRuleResult>({
         type: 'APPLY_RULE',
         rule,
@@ -530,13 +582,49 @@ export class GmailFilterPanel {
     }
   }
 
-  private async handleApplyRefactorAction(action: ProposedRefactorAction): Promise<void> {
+  private async handleApplyRefactorAction(
+    action: ProposedRefactorAction,
+    skipCoherenceCheck = false
+  ): Promise<void> {
     this.applyingRefactorId = action.id;
     this.errorBanner = null;
     this.successBanner = null;
     this.render();
 
     try {
+      const targetLabel = action.targetLabelName || action.newActions?.labelName || '';
+      if (!skipCoherenceCheck && targetLabel && this.hasSavedDescription(targetLabel)) {
+        const check = await this.callBg<CoherenceCheckResult>({
+          type: 'CHECK_LABEL_COHERENCE',
+          labelName: targetLabel,
+          operationSummary: `Refactor (${action.type}) "${action.title}": source=${action.sourceLabelName || 'n/a'}, target=${targetLabel}, criteria=${JSON.stringify(action.newCriteria || {})}, reasoning="${action.reasoning}"`,
+        });
+        if (check.status !== 'coherent') {
+          this.coherenceReviews.set(action.id, {
+            labelName: targetLabel,
+            result: check,
+            updateDescription: check.status === 'needs_confirmation' && Boolean(check.suggestedDescription),
+            showRedirect: check.status === 'incoherent',
+            redirectPrompt: '',
+          });
+          return;
+        }
+      }
+
+      const pendingReview = this.coherenceReviews.get(action.id);
+      if (
+        pendingReview?.updateDescription &&
+        pendingReview.result.suggestedDescription
+      ) {
+        this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
+          type: 'SAVE_LABEL_DESCRIPTION',
+          labelName: pendingReview.labelName,
+          description: pendingReview.result.suggestedDescription,
+        });
+        this.writePageLabelDescriptions(this.labelDescriptions);
+      }
+      this.coherenceReviews.delete(action.id);
+
       const result = await sendLongExtensionMessage<ApplyRefactorResult>(
         { type: 'APPLY_REFACTOR_ACTION', action },
         { runtime: this.runtime }
@@ -1429,9 +1517,117 @@ export class GmailFilterPanel {
     }
     applyBtn.addEventListener('click', () => void this.handleApplyRule(rule));
 
+    const coherenceBox = this.renderCoherenceReviewBox(
+      rule.id,
+      () => void this.handleApplyRule(rule, true),
+      (redirectText) => {
+        this.coherenceReviews.delete(rule.id);
+        this.refinementPrompt = `Regarding "${rule.title}" (currently targeting "${rule.actions.labelName}"): ${redirectText}`;
+        void this.handleRefineRules();
+      }
+    );
+    if (coherenceBox) {
+      card.appendChild(coherenceBox);
+    }
+
     actions.append(previewBtn, applyBtn);
     card.appendChild(actions);
     return card;
+  }
+
+  private renderCoherenceReviewBox(
+    itemId: string,
+    onConfirm: () => void,
+    onRedirect: (prompt: string) => void
+  ): HTMLElement | null {
+    const review = this.coherenceReviews.get(itemId);
+    if (!review) return null;
+
+    const isConflict = review.result.status === 'incoherent';
+    const box = this.doc.createElement('div');
+    box.className = `ggf-coherence-box${isConflict ? ' ggf-coherence-conflict' : ''}`;
+
+    const title = this.doc.createElement('strong');
+    title.textContent = isConflict
+      ? `Conflicts with "${review.labelName}" description`
+      : `Confirm coherence with "${review.labelName}"`;
+
+    const reason = this.doc.createElement('div');
+    reason.textContent = review.result.reason;
+    box.append(title, reason);
+
+    if (review.result.suggestedDescription && !isConflict) {
+      const updLabel = this.doc.createElement('label');
+      updLabel.className = 'ggf-checkbox-label';
+      updLabel.style.color = 'inherit';
+      const cb = this.doc.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = review.updateDescription;
+      cb.addEventListener('change', () => {
+        review.updateDescription = cb.checked;
+      });
+      updLabel.append(cb, this.doc.createTextNode('Update label description to include this'));
+      const preview = this.doc.createElement('div');
+      preview.className = 'ggf-mono-box';
+      preview.textContent = review.result.suggestedDescription;
+      box.append(updLabel, preview);
+    }
+
+    if (review.showRedirect) {
+      const redInput = this.doc.createElement('textarea');
+      redInput.className = 'ggf-textarea';
+      redInput.placeholder = 'Tell Gemini how to sort this instead (e.g. "Move to a new label X")';
+      redInput.value = review.redirectPrompt;
+      redInput.addEventListener('input', () => {
+        review.redirectPrompt = redInput.value;
+      });
+
+      const redActions = this.doc.createElement('div');
+      redActions.className = 'ggf-coherence-actions';
+      const cancelBtn = this.doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ggf-btn ggf-btn-outlined ggf-btn-sm';
+      cancelBtn.textContent = 'Dismiss';
+      cancelBtn.addEventListener('click', () => {
+        this.coherenceReviews.delete(itemId);
+        this.render();
+      });
+
+      const sendRedirectBtn = this.doc.createElement('button');
+      sendRedirectBtn.type = 'button';
+      sendRedirectBtn.className = 'ggf-btn ggf-btn-primary ggf-btn-sm';
+      sendRedirectBtn.textContent = 'Redirect Gemini';
+      sendRedirectBtn.addEventListener('click', () => {
+        const text = review.redirectPrompt.trim();
+        if (text) onRedirect(text);
+      });
+
+      redActions.append(cancelBtn, sendRedirectBtn);
+      box.append(redInput, redActions);
+    } else {
+      const btns = this.doc.createElement('div');
+      btns.className = 'ggf-coherence-actions';
+
+      const rejectBtn = this.doc.createElement('button');
+      rejectBtn.type = 'button';
+      rejectBtn.className = 'ggf-btn ggf-btn-outlined ggf-btn-sm';
+      rejectBtn.textContent = 'Reject & Redirect AI';
+      rejectBtn.addEventListener('click', () => {
+        review.showRedirect = true;
+        this.render();
+      });
+
+      const confirmBtn = this.doc.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'ggf-btn ggf-btn-primary ggf-btn-sm';
+      confirmBtn.textContent = 'Confirm & Apply';
+      confirmBtn.addEventListener('click', () => onConfirm());
+
+      btns.append(rejectBtn, confirmBtn);
+      box.appendChild(btns);
+    }
+
+    return box;
   }
 
   private renderRefactorView(): HTMLElement {
@@ -1801,6 +1997,19 @@ export class GmailFilterPanel {
         : 'Accept Proposal';
     applyBtn.addEventListener('click', () => void this.handleApplyRefactorAction(action));
     actionsRow.appendChild(applyBtn);
+
+    const refactorCoherenceBox = this.renderCoherenceReviewBox(
+      action.id,
+      () => void this.handleApplyRefactorAction(action, true),
+      (redirectText) => {
+        this.coherenceReviews.delete(action.id);
+        this.refactorRefinementPrompt = `Regarding "${action.title}": ${redirectText}`;
+        void this.handleRefineRefactor();
+      }
+    );
+    if (refactorCoherenceBox) {
+      card.appendChild(refactorCoherenceBox);
+    }
 
     card.appendChild(actionsRow);
     return card;

@@ -18,6 +18,7 @@ import {
   RefactorAnalysisResult,
 } from '../shared/types';
 import {
+  checkOperationCoherence,
   generateAllLabelDescriptions,
   generateLabelDescription,
   generateLabelingRules,
@@ -169,6 +170,22 @@ async function handleMessage(
         }
         throw err;
       }
+    }
+
+    case 'CHECK_LABEL_COHERENCE': {
+      const [settings, existingLabelDescriptions, existingLabelNotes] = await Promise.all([
+        loadSettings(),
+        loadLabelDescriptions(),
+        loadLabelNotes(),
+      ]);
+      return checkOperationCoherence({
+        apiKey: settings.geminiApiKey,
+        model: settings.geminiModel,
+        labelName: message.labelName,
+        operationSummary: message.operationSummary,
+        existingLabelDescriptions,
+        existingLabelNotes,
+      });
     }
 
     case 'GET_AUTH_STATUS': {

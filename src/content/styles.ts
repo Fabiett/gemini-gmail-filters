@@ -647,6 +647,33 @@ export const PANEL_STYLES = `
   align-items: center;
 }
 
+/* Inline Coherence Confirmation / Redirect Box */
+.ggf-coherence-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--ggf-warn-bg);
+  color: var(--ggf-warn-text);
+  font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.ggf-coherence-box.ggf-coherence-conflict {
+  background: var(--ggf-error-bg);
+  color: var(--ggf-error-text);
+}
+
+.ggf-coherence-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
 .ggf-rule-title {
   font-size: 14px;
   font-weight: 500;

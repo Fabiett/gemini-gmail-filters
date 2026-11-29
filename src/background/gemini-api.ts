@@ -1,5 +1,6 @@
 import { isValidRule, sanitizeLabelName } from '../shared/rule-utils';
 import {
+  CoherenceCheckResult,
   EmailSummary,
   FilterSnapshot,
   GmailFilter,
@@ -1092,6 +1093,137 @@ export async function generateAllLabelDescriptions(
       saved: false,
     }))
     .filter((item) => Boolean(item.labelName && item.description));
+}
+
+const COHERENCE_CHECK_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    status: {
+      type: 'STRING',
+      enum: ['coherent', 'needs_confirmation', 'incoherent'],
+      description:
+        'coherent = 100% matches label description & exceptions (leave description untouched); needs_confirmation = plausible fit but stretches description/edge case; incoherent = violates description or explicit exception.',
+    },
+    reason: {
+      type: 'STRING',
+      description: 'Concise 1-2 sentence explanation of why the operation is coherent, borderline, or conflicting.',
+    },
+    suggestedDescription: {
+      type: 'STRING',
+      description:
+        'Only for needs_confirmation: a proposed updated 2-3 sentence label description that cleanly accommodates this operation.',
+    },
+  },
+  required: ['status', 'reason'],
+};
+
+export async function checkOperationCoherence(
+  input: {
+    apiKey: string;
+    model: string;
+    labelName: string;
+    operationSummary: string;
+    existingLabelDescriptions: LabelDescriptionsMap;
+    existingLabelNotes?: LabelSenderNotesMap;
+  },
+  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
+): Promise<CoherenceCheckResult> {
+  const cleanLabel = sanitizeLabelName(input.labelName);
+  const matchingEntry = Object.entries(input.existingLabelDescriptions).find(
+    ([name]) => name.toLowerCase() === cleanLabel.toLowerCase()
+  );
+
+  if (!matchingEntry) {
+    return {
+      status: 'coherent',
+      reason: 'No saved description exists for this label yet.',
+    };
+  }
+
+  if (!input.apiKey.trim()) {
+    return {
+      status: 'coherent',
+      reason: 'Skipped coherence check (no Gemini API key).',
+    };
+  }
+
+  const [exactLabelName, labelMeta] = matchingEntry;
+  const senderNotes = input.existingLabelNotes?.[exactLabelName]
+    ? Object.fromEntries(
+        Object.entries(input.existingLabelNotes[exactLabelName]).map(([s, m]) => [s, m.note])
+      )
+    : null;
+  const otherDescriptions = Object.fromEntries(
+    Object.entries(input.existingLabelDescriptions)
+      .filter(([name]) => name !== exactLabelName)
+      .map(([name, m]) => [name, m.description])
+  );
+
+  const prompt = [
+    'You are a strict Gmail label taxonomy guardian.',
+    `Check whether the proposed operation for label "${exactLabelName}" is coherent with the label's saved description, exceptions, and existing sender notes.`,
+    '',
+    'Decision rules:',
+    '- Return status="coherent" if the operation fits 100% cleanly within the saved description and violates zero exceptions (the description should remain untouched).',
+    '- Return status="needs_confirmation" if the operation is NOT 100% covered by the description, or stretches its scope, yet could reasonably make sense. Provide a concise `reason` AND a `suggestedDescription` that updates the label description if the user confirms.',
+    '- Return status="incoherent" if the operation clearly contradicts the label description or violates an explicit exception (e.g. placing a sender that belongs in a sibling label). Provide a concise `reason` citing the conflict.',
+    '',
+    `Target Label: ${exactLabelName}`,
+    `Saved Label Description: ${labelMeta.description}`,
+    `Saved Sender Notes for "${exactLabelName}": ${senderNotes ? JSON.stringify(senderNotes) : '(none)'}`,
+    `Other Label Descriptions: ${Object.keys(otherDescriptions).length > 0 ? JSON.stringify(otherDescriptions) : '(none)'}`,
+    '',
+    `Proposed Operation:\n${input.operationSummary}`,
+  ].join('\n');
+
+  const model = input.model.trim() || 'gemini-3.8-flash';
+  const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey.trim())}`;
+
+  const response = await fetchFn(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        responseSchema: COHERENCE_CHECK_SCHEMA,
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    // Non-blocking fallback if API transiently fails
+    return {
+      status: 'coherent',
+      reason: 'Could not verify coherence right now.',
+    };
+  }
+
+  const data = (await response.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!rawText) {
+    return { status: 'coherent', reason: 'Empty coherence check response.' };
+  }
+
+  try {
+    const parsed = JSON.parse(rawText) as Partial<CoherenceCheckResult>;
+    const status =
+      parsed.status === 'coherent' ||
+      parsed.status === 'needs_confirmation' ||
+      parsed.status === 'incoherent'
+        ? parsed.status
+        : 'coherent';
+    return {
+      status,
+      reason: (parsed.reason || '').trim() || 'Coherence check completed.',
+      suggestedDescription: parsed.suggestedDescription?.trim() || undefined,
+    };
+  } catch {
+    return { status: 'coherent', reason: 'Invalid coherence check JSON.' };
+  }
 }
 
 export async function refineLabelingRules(
