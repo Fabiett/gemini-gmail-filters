@@ -1,6 +1,8 @@
 # Gemini Gmail Filters (Firefox Extension)
 
-A Firefox Manifest V3 extension that integrates natively into Gmail's Material Design 3 UI (light & dark themes) and uses **Gemini** + the **Gmail API (OAuth2)** to understand your emails, generate labeling rules, refine proposals with natural-language prompts, and refactor existing labels and filters.
+A Firefox Manifest V3 extension that integrates natively into Gmail's Material Design 3 UI (light & dark themes) and uses **Gemini** + the **Gmail API (OAuth2)** to organize your emails around semantic labels, profile exact senders, and apply labeling rules with human-in-the-loop proposals.
+
+> See [DESIGN.md](./DESIGN.md) for the canonical software philosophy, mental model, and UI principles.
 
 ---
 
@@ -10,13 +12,16 @@ A Firefox Manifest V3 extension that integrates natively into Gmail's Material D
   - Injects a **Label Rules** button directly into Gmail's top header bar (works across Gmail locales and window sizes).
   - Opens an isolated Shadow DOM right-side drawer that automatically adapts to Gmail's light and dark themes.
   - Material 3 indeterminate progress bar, pulsing Gemini sparkle, shimmer skeleton loaders, and floating overlay snackbar notifications.
-- **Smart New-Rule Generation (`New Rules` tab):**
+- **Smart Email Organization (`New Rules` tab):**
   - Analyzes up to **200 unlabeled emails by default** (configurable from **5 to 500**, using `has:nouserlabels` by default so already-organized mail isn't re-analyzed).
-  - Resolves your existing Gmail user labels, existing filter rules (with label names and actions), and manually applied labels before calling Gemini (`gemini-3.8-flash` default) so proposals match your naming style and avoid duplicates.
-  - Per-rule selection checkboxes + **Apply Selected (N)**, live **Existing / New** label badges, editable label names and actions, **Preview in Gmail**, and **Export XML** (`mailFilters.xml`).
-  - **Refine proposals with Gemini:** Iteratively adjust, rename, merge, or drop proposed rules with a follow-up prompt without re-fetching emails.
-- **Label & Filter Refactoring (`Refactor Labels` tab):**
-  - Reviews your existing labels and filter rules and proposes selectable **Rename**, **Merge**, **Update Filter**, and **Delete Filter** actions executed directly through the Gmail API.
+  - Profiles exact sender addresses, resolves existing user labels/filters, checks saved label descriptions and sender behavioral notes, and defaults to keeping emails in the Inbox (`archive: false`) unless a label or user explicitly requests Skip Inbox.
+  - Pre-apply coherence check against saved label descriptions, per-rule selection checkboxes, **Preview in Gmail**, **Refine proposals with Gemini**, and **Export XML** (`mailFilters.xml`).
+- **Semantic Label Management (`Labels` tab):**
+  - **Change Label Logic** prompt to evolve what your labels do and update cross-label exceptions.
+  - **Auto-Describe All** to generate boundary-aware descriptions for every existing label.
+  - **Automatic Rename Proposals** (`Name ↔ Function`) when a label's name diverges from its actual purpose.
+- **Inspectable AI Memory (`Settings` tab):**
+  - Dual-synced persistence (`browser.storage.local` + Gmail's `window.localStorage`) for both label descriptions and per-sender behavioral notes, inspectable via collapsible panels in **Settings**.
 
 ---
 

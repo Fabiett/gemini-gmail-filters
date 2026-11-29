@@ -88,6 +88,7 @@ export class GmailFilterPanel {
   private errorBanner: string | null = null;
   private successBanner: string | null = null;
   private analysis: AnalysisResult | null = null;
+  private labelNotes: LabelSenderNotesMap = {};
   private labelDescriptions: LabelDescriptionsMap = {};
   private userLabels: GmailLabel[] = [];
   private labelLogicPrompt = '';
@@ -227,6 +228,7 @@ export class GmailFilterPanel {
     try {
       const notes = await this.callBg<LabelSenderNotesMap>({ type: 'GET_LABEL_NOTES' });
       if (notes && typeof notes === 'object') {
+        this.labelNotes = notes;
         this.writePageSenderNotes(notes);
       }
     } catch {
@@ -269,6 +271,7 @@ export class GmailFilterPanel {
             }
           }
         }
+        this.labelNotes = mergedNotes;
         this.writePageSenderNotes(mergedNotes);
         if (hasNewerPageNotes) {
           await this.callBg<LabelSenderNotesMap>({
@@ -690,6 +693,7 @@ export class GmailFilterPanel {
         });
         this.labelDescriptions = renamed.labelDescriptions;
         if (renamed.labelNotes) {
+          this.labelNotes = renamed.labelNotes;
           this.writePageSenderNotes(renamed.labelNotes);
         }
       }
@@ -786,6 +790,7 @@ export class GmailFilterPanel {
         });
         this.labelDescriptions = renamed.labelDescriptions;
         if (renamed.labelNotes) {
+          this.labelNotes = renamed.labelNotes;
           this.writePageSenderNotes(renamed.labelNotes);
         }
         item.labelName = targetName;
@@ -845,6 +850,7 @@ export class GmailFilterPanel {
           });
           this.labelDescriptions = renamed.labelDescriptions;
           if (renamed.labelNotes) {
+            this.labelNotes = renamed.labelNotes;
             this.writePageSenderNotes(renamed.labelNotes);
           }
           p.labelName = targetName;
@@ -2437,7 +2443,61 @@ export class GmailFilterPanel {
     authBtnRow.append(saveBtn, authToggleBtn);
     oauthCard.append(oHeading, clientField, redirectField, authBtnRow);
 
-    container.append(geminiCard, oauthCard);
+    // AI Memory Inspector Card (transparent & expandable, separated from Labels and New Rules)
+    const memoryCard = this.doc.createElement('div');
+    memoryCard.className = 'ggf-card';
+    const mHeading = this.doc.createElement('p');
+    mHeading.className = 'ggf-section-label';
+    mHeading.textContent = 'AI Memory';
+
+    const descCount = Object.keys(this.labelDescriptions).length;
+    const savedNotesLabels = Object.entries(this.labelNotes).filter(
+      ([, senders]) => Object.keys(senders).length > 0
+    );
+    const totalSenders = savedNotesLabels.reduce(
+      (sum, [, senders]) => sum + Object.keys(senders).length,
+      0
+    );
+
+    const mInfo = this.doc.createElement('p');
+    mInfo.className = 'ggf-help-text';
+    mInfo.textContent = `Synced with Gmail localStorage: ${descCount} label description(s) · ${totalSenders} sender profile note(s).`;
+    memoryCard.append(mHeading, mInfo);
+
+    const senderDetails = this.doc.createElement('details');
+    senderDetails.className = 'ggf-details';
+    senderDetails.dataset.testid = 'settings-sender-memory';
+    const senderSummary = this.doc.createElement('summary');
+    senderSummary.textContent = `Inspect Saved Sender Notes (${totalSenders})`;
+    senderDetails.appendChild(senderSummary);
+
+    if (savedNotesLabels.length === 0) {
+      const emptyNote = this.doc.createElement('p');
+      emptyNote.className = 'ggf-help-text';
+      emptyNote.style.marginTop = '6px';
+      emptyNote.textContent =
+        'No sender notes saved yet. They are recorded automatically when you apply labeling rules.';
+      senderDetails.appendChild(emptyNote);
+    } else {
+      for (const [labelName, senders] of savedNotesLabels) {
+        const labelHeading = this.doc.createElement('div');
+        labelHeading.style.fontWeight = '500';
+        labelHeading.style.fontSize = '12px';
+        labelHeading.style.marginTop = '6px';
+        labelHeading.textContent = labelName;
+        const ul = this.doc.createElement('ul');
+        ul.className = 'ggf-subjects';
+        for (const [sender, meta] of Object.entries(senders)) {
+          const li = this.doc.createElement('li');
+          li.textContent = `${sender} — ${meta.note}`;
+          ul.appendChild(li);
+        }
+        senderDetails.append(labelHeading, ul);
+      }
+    }
+    memoryCard.appendChild(senderDetails);
+
+    container.append(geminiCard, oauthCard, memoryCard);
     return container;
   }
 }
