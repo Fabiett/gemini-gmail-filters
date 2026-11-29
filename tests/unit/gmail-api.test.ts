@@ -139,4 +139,21 @@ describe('GmailApiClient', () => {
     expect(res.detail).toContain('Renamed "Subito" → "Shopping/Subito"');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('automatically retries HTTP 429 rate-limit responses with Retry-After', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '0.01' },
+        })
+      )
+      .mockResolvedValueOnce(jsonResponse({ emailAddress: 'ok@gmail.com' }));
+
+    const client = new GmailApiClient('tok', fetchMock);
+    const profile = await client.getProfile();
+    expect(profile.emailAddress).toBe('ok@gmail.com');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

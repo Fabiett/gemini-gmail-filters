@@ -39,36 +39,75 @@ export class GmailApiClient {
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const doFetch = this.fetchFn;
-    const res = await doFetch(`${GMAIL_API_BASE}${path}`, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${this.accessToken}`,
-        'Content-Type': 'application/json',
-        ...(init.headers ?? {}),
-      },
-    });
+    const maxRetries = 5;
 
-    if (res.status === 401) {
-      throw new GmailAuthError();
-    }
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const res = await doFetch(`${GMAIL_API_BASE}${path}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json',
+          ...(init.headers ?? {}),
+        },
+      });
 
-    if (!res.ok) {
-      let detail = `${res.status} ${res.statusText}`;
-      try {
-        const body = (await res.json()) as { error?: { message?: string } };
-        if (body?.error?.message) {
-          detail = body.error.message;
-        }
-      } catch {
-        // Ignore JSON parse error
+      if (res.status === 401) {
+        throw new GmailAuthError();
       }
-      throw new Error(`Gmail API error: ${detail}`);
+
+      if (res.status === 429 || res.status === 403) {
+        let detail = `${res.status} ${res.statusText}`;
+        let isRateLimit = res.status === 429;
+        try {
+          const body = (await res.json()) as {
+            error?: { message?: string; errors?: Array<{ reason?: string }> };
+          };
+          if (body?.error?.message) {
+            detail = body.error.message;
+          }
+          const reason = body?.error?.errors?.[0]?.reason ?? '';
+          if (
+            /rateLimitExceeded|userRateLimitExceeded|quotaExceeded/i.test(reason) ||
+            /quota exceeded|rate limit/i.test(detail)
+          ) {
+            isRateLimit = true;
+          }
+        } catch {
+          // Ignore JSON parse error
+        }
+
+        if (isRateLimit && attempt < maxRetries) {
+          const retryAfterSec = Number(res.headers.get('Retry-After') || '0');
+          const delayMs =
+            Number.isFinite(retryAfterSec) && retryAfterSec > 0
+              ? Math.min(retryAfterSec * 1000, 30_000)
+              : Math.min(1200 * Math.pow(2, attempt), 20_000);
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+        throw new Error(`Gmail API error: ${detail}`);
+      }
+
+      if (!res.ok) {
+        let detail = `${res.status} ${res.statusText}`;
+        try {
+          const body = (await res.json()) as { error?: { message?: string } };
+          if (body?.error?.message) {
+            detail = body.error.message;
+          }
+        } catch {
+          // Ignore JSON parse error
+        }
+        throw new Error(`Gmail API error: ${detail}`);
+      }
+
+      if (res.status === 204) {
+        return undefined as T;
+      }
+      return (await res.json()) as T;
     }
 
-    if (res.status === 204) {
-      return undefined as T;
-    }
-    return (await res.json()) as T;
+    throw new Error('Gmail API error: Rate limit retry budget exhausted.');
   }
 
   async getProfile(): Promise<{ emailAddress: string }> {
@@ -241,7 +280,7 @@ export class GmailApiClient {
       const pageIds = (listRes?.messages ?? []).map((m) => m.id).filter((id) => !seenIds.has(id));
       if (pageIds.length === 0) break;
 
-      const batchSize = 20;
+      const batchSize = 10;
       for (let i = 0; i < pageIds.length && keptCount < targetCount; i += batchSize) {
         const batch = pageIds.slice(i, i + batchSize);
         const fetched = await Promise.all(
@@ -283,7 +322,7 @@ export class GmailApiClient {
         );
 
         if (i + batchSize < pageIds.length && keptCount < targetCount) {
-          await new Promise((r) => setTimeout(r, 120));
+          await new Promise((r) => setTimeout(r, 260));
         }
       }
 
@@ -291,12 +330,15 @@ export class GmailApiClient {
       if (!pageToken) break;
     }
 
-    // Phase 2: Ensure each discovered sender has at least `minPerSender` (5) emails if available
+    // Phase 2: Ensure discovered senders have at least `minPerSender` (5) emails if available
+    // Prioritize multi-email senders first and pace requests to stay within Gmail's per-minute quota
     const sendersToBackfill = Array.from(bySender.entries())
       .filter(([, list]) => list.length < minPerSender)
+      .sort((a, b) => b[1].length - a[1].length)
+      .slice(0, 60)
       .map(([sender]) => sender);
 
-    const senderBatchSize = 5;
+    const senderBatchSize = 2;
     let profiled = 0;
     for (let i = 0; i < sendersToBackfill.length; i += senderBatchSize) {
       const batchSenders = sendersToBackfill.slice(i, i + senderBatchSize);
@@ -342,7 +384,7 @@ export class GmailApiClient {
         `Profiling senders (${profiled}/${sendersToBackfill.length})...`
       );
       if (i + senderBatchSize < sendersToBackfill.length) {
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 380));
       }
     }
 
