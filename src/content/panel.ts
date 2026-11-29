@@ -18,6 +18,8 @@ import {
 import { PANEL_STYLES } from './styles';
 import { detectGmailTheme, GmailTheme } from './theme';
 
+const PAGE_LABEL_DESCRIPTIONS_KEY = 'ggf_gmail_label_descriptions_v1';
+
 type ActiveView = 'analyze' | 'refactor' | 'labels' | 'settings';
 
 export interface PanelOptions {
@@ -168,6 +170,29 @@ export class GmailFilterPanel {
     return sendExtensionMessage<T>(msg, this.runtime);
   }
 
+  private readPageLabelDescriptions(): LabelDescriptionsMap {
+    try {
+      const storage = this.doc.defaultView?.localStorage;
+      if (!storage) return {};
+      const raw = storage.getItem(PAGE_LABEL_DESCRIPTIONS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as LabelDescriptionsMap;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private writePageLabelDescriptions(map: LabelDescriptionsMap): void {
+    try {
+      const storage = this.doc.defaultView?.localStorage;
+      if (!storage) return;
+      storage.setItem(PAGE_LABEL_DESCRIPTIONS_KEY, JSON.stringify(map));
+    } catch {
+      // Ignore quota / security errors
+    }
+  }
+
   public async refreshState(): Promise<void> {
     try {
       const [settings, auth] = await Promise.all([
@@ -177,15 +202,33 @@ export class GmailFilterPanel {
       this.settings = settings;
       this.authStatus = auth;
       try {
-        const [notes, descriptions] = await Promise.all([
+        const [notes, extDescriptions] = await Promise.all([
           this.callBg<LabelSenderNotesMap>({ type: 'GET_LABEL_NOTES' }),
           this.callBg<LabelDescriptionsMap>({ type: 'GET_LABEL_DESCRIPTIONS' }),
         ]);
         if (notes && typeof notes === 'object') {
           this.labelNotes = notes;
         }
-        if (descriptions && typeof descriptions === 'object') {
-          this.labelDescriptions = descriptions;
+        const pageDescriptions = this.readPageLabelDescriptions();
+        const merged: LabelDescriptionsMap = {
+          ...(extDescriptions && typeof extDescriptions === 'object' ? extDescriptions : {}),
+        };
+        const toSyncToExt: Array<{ labelName: string; description: string }> = [];
+        for (const [label, meta] of Object.entries(pageDescriptions)) {
+          if (!meta?.description) continue;
+          const existing = merged[label];
+          if (!existing || (meta.updatedAt ?? 0) > (existing.updatedAt ?? 0)) {
+            merged[label] = meta;
+            toSyncToExt.push({ labelName: label, description: meta.description });
+          }
+        }
+        this.labelDescriptions = merged;
+        this.writePageLabelDescriptions(merged);
+        if (toSyncToExt.length > 0) {
+          await this.callBg<LabelDescriptionsMap>({
+            type: 'SAVE_LABEL_DESCRIPTIONS_BATCH',
+            items: toSyncToExt,
+          }).catch(() => {});
         }
       } catch {
         // Non-fatal in minimal test mocks
@@ -585,9 +628,10 @@ export class GmailFilterPanel {
         labelName,
         description,
       });
+      this.writePageLabelDescriptions(this.labelDescriptions);
       this.descDraft = '';
       this.descUserPrompt = '';
-      this.successBanner = `Saved description for "${labelName}". Gemini will use it in future runs.`;
+      this.successBanner = `Saved description for "${labelName}" (backed up to Gmail localStorage).`;
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
     }
@@ -642,6 +686,7 @@ export class GmailFilterPanel {
         labelName: item.labelName,
         description: item.description,
       });
+      this.writePageLabelDescriptions(this.labelDescriptions);
       item.saved = true;
       this.successBanner = `Saved description for "${item.labelName}".`;
     } catch (err) {
@@ -665,8 +710,9 @@ export class GmailFilterPanel {
         type: 'SAVE_LABEL_DESCRIPTIONS_BATCH',
         items: pending.map((p) => ({ labelName: p.labelName, description: p.description })),
       });
+      this.writePageLabelDescriptions(this.labelDescriptions);
       for (const p of pending) p.saved = true;
-      this.successBanner = `Saved ${pending.length} label description(s).`;
+      this.successBanner = `Saved ${pending.length} label description(s) to Gmail localStorage.`;
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
     } finally {
@@ -684,6 +730,7 @@ export class GmailFilterPanel {
         type: 'DELETE_LABEL_DESCRIPTION',
         labelName,
       });
+      this.writePageLabelDescriptions(this.labelDescriptions);
       this.successBanner = `Removed description for "${labelName}".`;
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
