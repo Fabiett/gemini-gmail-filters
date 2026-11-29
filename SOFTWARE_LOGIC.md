@@ -124,13 +124,20 @@ On every panel open (`refreshState()`):
 
 ---
 
-## 5. UI Layout & Presentation Invariants
+## 5. UI Layout, Two-Surface Coordination & Presentation Invariants
 
+- **Two Coordinated Surfaces (sharing one canonical state & `localStorage`):**
+  1. **Main Extension Page (`Gemini Label Studio`):** full-tab 4-chapter self-narrating workspace (**1. Start & Safety**, **2. Your Labels**, **3. Organize Mail**, **4. AI Memory & Sync**). Deep-linkable to any chapter from the Gmail Companion. *(Interactive prototype lives in `app-v2/`.)*
+  2. **In-Gmail Companion (`Gmail Companion Pill + Mini-Popover`):** mounted in Gmail's top header bar; reads the currently open thread's sender + pending proposal/alert counts and offers:
+     - New classifiable senders badge → opens Studio Chapter 3.
+     - Pending proposals / sender divergence alerts → opens Studio Chapter 2 or 3.
+     - Contextual open-email status (`Known sender → Label`, `Divergence detected`, or `New sender → Classify with Gemini`).
+     - Micro-Pulse status bar (`N labels · M senders · Sync OK`) + `Open Studio`.
+     - Quiet Mode (Snooze) toggle to silence header badges without disabling manual popover access.
 - **Strict Context Separation:**
-  - `New Rules`: email analysis, rule proposals, refinement, coherence review.
-  - `Labels`: Change Label Logic, Auto-Describe All, rename diffs, single-label drafting, saved label descriptions. *(Internal sender notes are never shown here.)*
-  - `Settings`: Gemini API & Gmail OAuth settings + collapsible **AI Memory** inspector (saved sender notes + sync counts) + collapsible **Align Existing Filters & Inbox (Dry Run)** tool.
-- **Visual Diffs First:** Rename proposals and alignment previews render structured visual diffs (`.ggf-diff-box`) with explanatory text underneath.
+  - `Your Labels` never displays internal per-sender behavioral notes.
+  - `AI Memory & Sync` houses the collapsible sender-notes inspector and the dry-run Inbox Alignment wizard.
+- **Visual Diffs & Flows First:** Routing proposals render as `[Sender] → [Label] + [Inbox status]`; rename proposals and alignment previews render structured visual diffs with explanatory text underneath.
 - **Zero Overflow & Zero Layout Shift:**
-  - `.ggf-body`, `.ggf-card`, `.ggf-rule-card`, and `.ggf-btn` enforce `min-width: 0; max-width: 100%; overflow: hidden`, and loading button labels truncate with `.ggf-btn-label` (`scrollWidth <= clientWidth`).
-  - Success/error notifications render as floating overlay snackbars (`.ggf-toast-wrap`), and `.ggf-body.scrollTop` is preserved across re-renders.
+  - All containers, cards, popovers, and loading buttons enforce `min-width: 0; max-width: 100%; overflow: hidden` (`scrollWidth <= clientWidth`).
+  - Success/error notifications render as floating overlay snackbars, and scroll position is preserved across re-renders.

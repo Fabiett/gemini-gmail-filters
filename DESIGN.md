@@ -66,17 +66,26 @@ User-defined label descriptions and per-sender behavioral notes must stay safe a
 
 ---
 
-## 5. UI Architecture & Principles
+## 5. UI Architecture & Principles (Two-Surface Self-Narrating Model)
 
-Every UI decision must reflect the mental model above:
+Every UI decision must reflect the mental model above across **two coordinated surfaces**:
 
-1. **Strict Separation of Contexts:**
-   - **`New Rules` (Organize):** analyzes unlabeled emails (`has:nouserlabels` by default), profiles exact senders, proposes labeling rules, and lets the user refine them conversationally.
-   - **`Labels`:** manages label semantics — **Change Label Logic**, **Auto-Describe All**, single-label description drafting, visual rename proposals, and saved label descriptions. *Never clutter this tab with internal sender-memory lists.*
-   - **`Settings` (+ Inspectable AI Memory):** holds API/OAuth configuration and **collapsible, transparent panels** for inspecting internal AI memory (such as saved per-sender notes and `localStorage` sync status), kept completely separate from `Labels` and `New Rules`.
-2. **Gmail-Native Material Design 3:**
-   - Isolated Shadow DOM drawer adapting automatically to Gmail light and dark themes.
-   - **Zero horizontal overflow** (`scrollWidth <= clientWidth` enforced across all cards, buttons, diffs, and loading states).
+1. **Main Extension Page — `Gemini Label Studio` (Full-Tab Guided Workspace):**
+   - A self-narrating, 4-chapter guided journey rail that walks the user through every decision with clear explanations and contextual **Next Step** cues:
+     - **Chapter 1 · Start & Safety:** guided setup (or zero-risk Interactive Sandbox), clearly stating the human-in-the-loop and Inbox-first guarantees.
+     - **Chapter 2 · Your Labels:** manages label semantics — **Change Label Logic**, **Auto-Describe All**, visual rename diffs (`Name ↔ Function`), and label contract cards showing `Stays in Inbox` / `Skips Inbox` and explicit `Excludes:` boundaries. *Never clutter this chapter with internal sender-memory lists.*
+     - **Chapter 3 · Organize Mail:** displays unlabeled senders as visual routing flows (`[Sender] → [Target Label] + [Inbox status]`), inline 3-state Coherence Shield, Known-Sender Divergence alerts, and conversational refinement.
+     - **Chapter 4 · AI Memory & Sync:** holds API/OAuth settings, **collapsible, transparent panels** for inspecting saved per-sender notes and `localStorage` sync status, and the **Safe Dry-Run Inbox Alignment** wizard.
+2. **In-Gmail Companion — `Gmail Companion Pill + Mini-Popover`:**
+   - A lightweight, non-intrusive pill integrated into Gmail's top header bar (next to search/settings) that adapts to Gmail light/dark themes and opens a compact popover with 5 focused capabilities:
+     1. **New classifiable senders badge** → deep-links directly to Studio Chapter 3 (*Organize Mail*).
+     2. **Pending proposals & divergence notifications** → highlights borderline confirmations, sender divergences, or label rename suggestions with direct links to the decision.
+     3. **Contextual open-email card** → inspects the currently open Gmail thread's sender (`Known sender → Label + note`, `Divergence detected`, or `New sender → Classify with Gemini`).
+     4. **Micro-Pulse status bar** → one-line health summary (`N labels · M senders · Sync OK`) + **Open Studio** button.
+     5. **Quiet Mode (Snooze) toggle** → silences header notification badges whenever the user wants distraction-free reading.
+3. **Visual Integrity:**
+   - Isolated styling adapting automatically to Gmail light and dark themes.
+   - **Zero horizontal overflow** (`scrollWidth <= clientWidth` enforced across all cards, buttons, diffs, popovers, and loading states).
    - **Zero layout shift:** notifications render as floating overlay snackbars; scroll position is preserved across re-renders.
 
 ---

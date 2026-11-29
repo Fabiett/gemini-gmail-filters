@@ -12,15 +12,20 @@ This document captures the end-to-end user stories and acceptance criteria for *
 
 ## Epic 1: Onboarding & Gmail-Native Integration
 
-### US-1.1 — Native Gmail Entry Point & Theme Adaptation
+### US-1.1 — Two-Surface Experience: Guided Studio + Lightweight Gmail Companion
 > **As a** Gmail user,  
-> **I want** the extension to blend natively into Gmail's top header bar and adapt automatically to light and dark mode,  
-> **So that** it feels like a built-in Gmail tool and never obscures Gmail's own buttons or profile menu.
+> **I want** a full, self-narrating **Gemini Label Studio** page for guided setup and decisions, paired with a lightweight **Companion Pill + Mini-Popover** inside Gmail's top header bar,  
+> **So that** I can read Gmail without clutter while still getting timely notifications and contextual actions right where I read my mail.
 
 **Acceptance Criteria:**
-- A **Label Rules** trigger button mounts cleanly inside Gmail's `header[role="banner"]` without overlapping search or account icons.
-- Clicking it opens a right-side Material Design 3 drawer in an isolated Shadow DOM that matches Gmail's active theme (light or dark).
-- Content never overflows horizontally (`scrollWidth <= clientWidth`) at any loading or result state.
+- The **Gmail Companion Pill** mounts cleanly in Gmail's top header bar (next to search/settings), adapts automatically to light and dark mode, and never obscures Gmail's controls.
+- Clicking the pill opens a compact **Mini-Popover** showing:
+  1. **Contextual Open-Email Card:** identifies the currently open email's sender (`Known sender → Label + note` + *Change label logic*, `Divergence detected` + *Review in Studio*, or `New sender` + *Classify with Gemini*).
+  2. **New Classifiable Senders** notification → opens Studio directly on **Chapter 3 (Organize Mail)**.
+  3. **Pending Proposals & Divergences** notification → opens Studio directly on the relevant decision (**Chapter 2** or **Chapter 3**).
+  4. **Micro-Pulse** status bar (`N labels · M senders · Sync OK`) + **Open Studio** button.
+  5. **Quiet Mode** toggle to silence numeric/alert badges on the Gmail header pill whenever distraction-free reading is preferred.
+- The main **Gemini Label Studio** page guides the user through 4 self-narrating chapters (**1. Start & Safety**, **2. Your Labels**, **3. Organize Mail**, **4. AI Memory & Sync**) with zero horizontal overflow (`scrollWidth <= clientWidth`).
 
 ### US-1.2 — Self-Contained Setup (Gemini + Gmail OAuth2)
 > **As a** user,  
