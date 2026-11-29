@@ -5,6 +5,7 @@ import {
   generateAllLabelDescriptions,
   generateLabelDescription,
   generateLabelingRules,
+  proposeLabelLogicChanges,
   refineLabelingRules,
 } from '../../src/background/gemini-api';
 import { EmailSummary, GmailLabel } from '../../src/shared/types';
@@ -381,5 +382,54 @@ describe('gemini-api', () => {
     );
     expect(check.status).toBe('needs_confirmation');
     expect(check.suggestedDescription).toContain('engineering changelogs');
+  });
+
+  it('proposes label logic changes and suggests renaming when a label name diverges from its function', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      descriptions: [
+                        {
+                          labelName: 'Uni',
+                          description:
+                            'Covers university notices, online courses, certifications, and learning workshops (Skip Inbox).',
+                          suggestedNewName: 'Education',
+                          renameReason:
+                            'Expanded beyond university to include online courses and workshops.',
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const proposals = await proposeLabelLogicChanges(
+      {
+        apiKey: 'test-key',
+        model: 'gemini-3.8-flash',
+        userPrompt: 'Expand Uni to also include online courses, certifications, and workshops',
+        existingLabels: [{ id: 'L1', name: 'Uni', type: 'user' }],
+        existingFilters: [],
+      },
+      fetchMock
+    );
+
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0].labelName).toBe('Uni');
+    expect(proposals[0].suggestedNewName).toBe('Education');
+    expect(proposals[0].renameReason).toContain('courses');
+    expect(proposals[0].applyRename).toBe(true);
   });
 });

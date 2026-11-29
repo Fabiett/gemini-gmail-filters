@@ -2,7 +2,6 @@ import { RuntimeLike, sendExtensionMessage, sendLongExtensionMessage } from '../
 import { buildGmailSearchQuery, exportRulesToGmailXml } from '../shared/rule-utils';
 import {
   AnalysisResult,
-  ApplyRefactorResult,
   ApplyRuleResult,
   AuthStatus,
   CoherenceCheckResult,
@@ -13,15 +12,13 @@ import {
   LabelSenderNotesMap,
   ProposedLabelDescription,
   ProposedLabelRule,
-  ProposedRefactorAction,
-  RefactorAnalysisResult,
 } from '../shared/types';
 import { PANEL_STYLES } from './styles';
 import { detectGmailTheme, GmailTheme } from './theme';
 
 const PAGE_LABEL_DESCRIPTIONS_KEY = 'ggf_gmail_label_descriptions_v1';
 
-type ActiveView = 'analyze' | 'refactor' | 'labels' | 'settings';
+type ActiveView = 'analyze' | 'labels' | 'settings';
 
 export interface PanelOptions {
   runtime?: RuntimeLike;
@@ -81,26 +78,25 @@ export class GmailFilterPanel {
   private searchScope = 'in:inbox';
   private skipLabeled = true;
   private refinementPrompt = '';
-  private refactorInstructions = '';
-  private refactorRefinementPrompt = '';
   private showControlsExpanded = false;
-  private showRefactorControlsExpanded = false;
   private applyRetroactively = true;
   private loading = false;
   private refining = false;
   private loadingMessage = '';
   private applyingRuleId: string | null = null;
-  private applyingRefactorId: string | null = null;
   private errorBanner: string | null = null;
   private successBanner: string | null = null;
   private analysis: AnalysisResult | null = null;
-  private refactorAnalysis: RefactorAnalysisResult | null = null;
   private labelNotes: LabelSenderNotesMap = {};
   private labelDescriptions: LabelDescriptionsMap = {};
   private userLabels: GmailLabel[] = [];
+  private labelLogicPrompt = '';
   private descLabelName = '';
   private descUserPrompt = '';
   private descDraft = '';
+  private descSuggestedNewName = '';
+  private descRenameReason = '';
+  private descApplyRename = true;
   private proposedDescriptions: ProposedLabelDescription[] = [];
   private generatingDesc = false;
   private coherenceReviews = new Map<
@@ -503,169 +499,58 @@ export class GmailFilterPanel {
     }
   }
 
-  private async handleAnalyzeRefactor(): Promise<void> {
-    this.loading = true;
-    this.loadingMessage = 'Reviewing existing labels & filters...';
+  private async refreshUserLabels(): Promise<void> {
+    if (!this.authStatus.signedIn) return;
+    try {
+      const labels = await this.callBg<GmailLabel[]>({ type: 'GET_USER_LABELS' });
+      if (Array.isArray(labels)) {
+        this.userLabels = labels;
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private async handleChangeLabelLogic(): Promise<void> {
+    const prompt = this.labelLogicPrompt.trim();
+    if (!prompt) return;
+
+    this.generatingDesc = true;
+    this.loadingMessage = 'Analyzing label logic & names...';
     this.errorBanner = null;
     this.successBanner = null;
     this.render();
 
     try {
-      this.refactorAnalysis = await sendLongExtensionMessage<RefactorAnalysisResult>(
-        {
-          type: 'ANALYZE_REFACTOR',
-          customInstructions: this.refactorInstructions,
-        },
+      const proposals = await sendLongExtensionMessage<ProposedLabelDescription[]>(
+        { type: 'CHANGE_LABEL_LOGIC', userPrompt: prompt },
         {
           runtime: this.runtime,
           onProgress: (text) => {
             this.loadingMessage = text;
             const lbl = this.shadow.querySelector<HTMLElement>(
-              '[data-testid="refactor-analyze-btn"] .ggf-btn-label'
+              '[data-testid="change-logic-btn"] .ggf-btn-label'
             );
             if (lbl) lbl.textContent = text;
           },
         }
       );
-      for (const a of this.refactorAnalysis.actions) {
-        a.selected = true;
-      }
-      this.showRefactorControlsExpanded = false;
+      this.proposedDescriptions = proposals.map((p) => ({
+        ...p,
+        selected: true,
+        saved: false,
+        applyRename: Boolean(p.suggestedNewName),
+      }));
+      const renameCount = proposals.filter((p) => p.suggestedNewName).length;
+      const renameNote = renameCount > 0 ? ` (including ${renameCount} rename suggestion(s))` : '';
+      this.successBanner =
+        proposals.length > 0
+          ? `Proposed logic updates for ${proposals.length} label(s)${renameNote}. Review and accept below.`
+          : 'No label changes were needed for that request.';
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
     } finally {
-      this.loading = false;
-      this.loadingMessage = '';
-      this.render();
-    }
-  }
-
-  private async handleRefineRefactor(): Promise<void> {
-    if (!this.refactorAnalysis) return;
-    const prompt = this.refactorRefinementPrompt.trim();
-    if (!prompt) return;
-
-    const appliedActions = this.refactorAnalysis.actions.filter((a) => a.applied);
-    const editableActions = this.refactorAnalysis.actions.filter((a) => !a.applied);
-    if (editableActions.length === 0) return;
-
-    this.refining = true;
-    this.loadingMessage = 'Refining refactor proposals...';
-    this.errorBanner = null;
-    this.successBanner = null;
-    this.render();
-
-    try {
-      const refined = await sendLongExtensionMessage<RefactorAnalysisResult>(
-        {
-          type: 'REFINE_REFACTOR',
-          currentActions: editableActions,
-          refinementPrompt: prompt,
-        },
-        { runtime: this.runtime }
-      );
-      for (const a of refined.actions) {
-        a.selected = true;
-      }
-      this.refactorAnalysis = {
-        ...refined,
-        actions: [...appliedActions, ...refined.actions],
-      };
-      this.refactorRefinementPrompt = '';
-      this.successBanner = `Updated refactor proposals (${refined.actions.length}).`;
-    } catch (err) {
-      this.errorBanner = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.refining = false;
-      this.loadingMessage = '';
-      this.render();
-    }
-  }
-
-  private async handleApplyRefactorAction(
-    action: ProposedRefactorAction,
-    skipCoherenceCheck = false
-  ): Promise<void> {
-    this.applyingRefactorId = action.id;
-    this.errorBanner = null;
-    this.successBanner = null;
-    this.render();
-
-    try {
-      const targetLabel = action.targetLabelName || action.newActions?.labelName || '';
-      if (!skipCoherenceCheck && targetLabel && this.hasSavedDescription(targetLabel)) {
-        const check = await this.callBg<CoherenceCheckResult>({
-          type: 'CHECK_LABEL_COHERENCE',
-          labelName: targetLabel,
-          operationSummary: `Refactor (${action.type}) "${action.title}": source=${action.sourceLabelName || 'n/a'}, target=${targetLabel}, criteria=${JSON.stringify(action.newCriteria || {})}, reasoning="${action.reasoning}"`,
-        });
-        if (check.status !== 'coherent') {
-          this.coherenceReviews.set(action.id, {
-            labelName: targetLabel,
-            result: check,
-            updateDescription: check.status === 'needs_confirmation' && Boolean(check.suggestedDescription),
-            showRedirect: check.status === 'incoherent',
-            redirectPrompt: '',
-          });
-          return;
-        }
-      }
-
-      const pendingReview = this.coherenceReviews.get(action.id);
-      if (
-        pendingReview?.updateDescription &&
-        pendingReview.result.suggestedDescription
-      ) {
-        this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
-          type: 'SAVE_LABEL_DESCRIPTION',
-          labelName: pendingReview.labelName,
-          description: pendingReview.result.suggestedDescription,
-        });
-        this.writePageLabelDescriptions(this.labelDescriptions);
-      }
-      this.coherenceReviews.delete(action.id);
-
-      const result = await sendLongExtensionMessage<ApplyRefactorResult>(
-        { type: 'APPLY_REFACTOR_ACTION', action },
-        { runtime: this.runtime }
-      );
-      action.applied = true;
-      this.successBanner = result.detail;
-    } catch (err) {
-      this.errorBanner = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.applyingRefactorId = null;
-      this.render();
-    }
-  }
-
-  private async handleApplySelectedRefactors(): Promise<void> {
-    if (!this.refactorAnalysis) return;
-    const pendingSelected = this.refactorAnalysis.actions.filter(
-      (a) => !a.applied && a.selected !== false
-    );
-    if (pendingSelected.length === 0) return;
-
-    this.loading = true;
-    this.loadingMessage = `Applying ${pendingSelected.length} refactor action(s)...`;
-    this.errorBanner = null;
-    this.successBanner = null;
-    this.render();
-
-    try {
-      const results = await sendLongExtensionMessage<ApplyRefactorResult[]>(
-        { type: 'APPLY_REFACTOR_BATCH', actions: pendingSelected },
-        { runtime: this.runtime }
-      );
-      for (const res of results) {
-        const match = this.refactorAnalysis.actions.find((a) => a.id === res.actionId);
-        if (match) match.applied = true;
-      }
-      this.successBanner = `Applied ${results.length} refactor action(s).`;
-    } catch (err) {
-      this.errorBanner = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.loading = false;
+      this.generatingDesc = false;
       this.loadingMessage = '';
       this.render();
     }
@@ -683,7 +568,12 @@ export class GmailFilterPanel {
     this.render();
 
     try {
-      const res = await sendLongExtensionMessage<{ labelName: string; description: string }>(
+      const res = await sendLongExtensionMessage<{
+        labelName: string;
+        description: string;
+        suggestedNewName?: string;
+        renameReason?: string;
+      }>(
         {
           type: 'GENERATE_LABEL_DESCRIPTION',
           labelName,
@@ -693,7 +583,12 @@ export class GmailFilterPanel {
       );
       this.descLabelName = res.labelName;
       this.descDraft = res.description;
-      this.successBanner = `Generated description for "${res.labelName}". Review and click Save.`;
+      this.descSuggestedNewName = res.suggestedNewName || '';
+      this.descRenameReason = res.renameReason || '';
+      this.descApplyRename = Boolean(res.suggestedNewName);
+      this.successBanner = res.suggestedNewName
+        ? `Generated description for "${res.labelName}" and suggested renaming to "${res.suggestedNewName}".`
+        : `Generated description for "${res.labelName}". Review and click Save.`;
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
     } finally {
@@ -704,22 +599,52 @@ export class GmailFilterPanel {
   }
 
   private async handleSaveLabelDescription(): Promise<void> {
-    const labelName = this.descLabelName.trim();
+    const oldLabelName = this.descLabelName.trim();
     const description = this.descDraft.trim();
-    if (!labelName || !description) return;
+    if (!oldLabelName || !description) return;
+
+    const newLabelName =
+      this.descApplyRename &&
+      this.descSuggestedNewName.trim() &&
+      this.descSuggestedNewName.trim().toLowerCase() !== oldLabelName.toLowerCase()
+        ? this.descSuggestedNewName.trim()
+        : oldLabelName;
 
     this.errorBanner = null;
     this.successBanner = null;
     try {
+      if (newLabelName !== oldLabelName) {
+        const renamed = await this.callBg<{
+          oldName: string;
+          newName: string;
+          labelDescriptions: LabelDescriptionsMap;
+        }>({
+          type: 'RENAME_GMAIL_LABEL',
+          oldName: oldLabelName,
+          newName: newLabelName,
+        });
+        this.labelDescriptions = renamed.labelDescriptions;
+      }
+
       this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
         type: 'SAVE_LABEL_DESCRIPTION',
-        labelName,
+        labelName: newLabelName,
         description,
       });
       this.writePageLabelDescriptions(this.labelDescriptions);
+      if (newLabelName !== oldLabelName) {
+        await this.refreshUserLabels();
+      }
+      this.descLabelName = newLabelName;
       this.descDraft = '';
       this.descUserPrompt = '';
-      this.successBanner = `Saved description for "${labelName}" (backed up to Gmail localStorage).`;
+      this.descSuggestedNewName = '';
+      this.descRenameReason = '';
+      this.descApplyRename = false;
+      this.successBanner =
+        newLabelName !== oldLabelName
+          ? `Renamed "${oldLabelName}" → "${newLabelName}" and saved description.`
+          : `Saved description for "${newLabelName}" (backed up to Gmail localStorage).`;
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
     }
@@ -751,10 +676,13 @@ export class GmailFilterPanel {
         ...p,
         selected: true,
         saved: false,
+        applyRename: Boolean(p.suggestedNewName),
       }));
+      const renameCount = proposals.filter((p) => p.suggestedNewName).length;
+      const renameNote = renameCount > 0 ? ` (${renameCount} rename suggestion(s))` : '';
       this.successBanner =
         proposals.length > 0
-          ? `Proposed descriptions for ${proposals.length} label(s). Review and save.`
+          ? `Proposed descriptions for ${proposals.length} label(s)${renameNote}. Review and save.`
           : 'No user labels found to describe yet.';
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
@@ -769,14 +697,40 @@ export class GmailFilterPanel {
     this.errorBanner = null;
     this.successBanner = null;
     try {
+      const oldName = item.labelName.trim();
+      const targetName =
+        item.applyRename &&
+        item.suggestedNewName?.trim() &&
+        item.suggestedNewName.trim().toLowerCase() !== oldName.toLowerCase()
+          ? item.suggestedNewName.trim()
+          : oldName;
+
+      if (targetName !== oldName) {
+        const renamed = await this.callBg<{
+          oldName: string;
+          newName: string;
+          labelDescriptions: LabelDescriptionsMap;
+        }>({
+          type: 'RENAME_GMAIL_LABEL',
+          oldName,
+          newName: targetName,
+        });
+        this.labelDescriptions = renamed.labelDescriptions;
+        item.labelName = targetName;
+        await this.refreshUserLabels();
+      }
+
       this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
         type: 'SAVE_LABEL_DESCRIPTION',
-        labelName: item.labelName,
+        labelName: targetName,
         description: item.description,
       });
       this.writePageLabelDescriptions(this.labelDescriptions);
       item.saved = true;
-      this.successBanner = `Saved description for "${item.labelName}".`;
+      this.successBanner =
+        targetName !== oldName
+          ? `Renamed "${oldName}" → "${targetName}" and saved description.`
+          : `Saved description for "${targetName}".`;
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
     }
@@ -788,19 +742,53 @@ export class GmailFilterPanel {
     if (pending.length === 0) return;
 
     this.generatingDesc = true;
-    this.loadingMessage = `Saving ${pending.length} descriptions...`;
+    this.loadingMessage = `Saving ${pending.length} label update(s)...`;
     this.errorBanner = null;
     this.successBanner = null;
     this.render();
 
     try {
+      let renamedCount = 0;
+      const itemsToSave: Array<{ labelName: string; description: string }> = [];
+
+      for (const p of pending) {
+        const oldName = p.labelName.trim();
+        const targetName =
+          p.applyRename &&
+          p.suggestedNewName?.trim() &&
+          p.suggestedNewName.trim().toLowerCase() !== oldName.toLowerCase()
+            ? p.suggestedNewName.trim()
+            : oldName;
+
+        if (targetName !== oldName) {
+          const renamed = await this.callBg<{
+            oldName: string;
+            newName: string;
+            labelDescriptions: LabelDescriptionsMap;
+          }>({
+            type: 'RENAME_GMAIL_LABEL',
+            oldName,
+            newName: targetName,
+          });
+          this.labelDescriptions = renamed.labelDescriptions;
+          p.labelName = targetName;
+          renamedCount++;
+        }
+
+        itemsToSave.push({ labelName: targetName, description: p.description });
+      }
+
       this.labelDescriptions = await this.callBg<LabelDescriptionsMap>({
         type: 'SAVE_LABEL_DESCRIPTIONS_BATCH',
-        items: pending.map((p) => ({ labelName: p.labelName, description: p.description })),
+        items: itemsToSave,
       });
       this.writePageLabelDescriptions(this.labelDescriptions);
+      if (renamedCount > 0) {
+        await this.refreshUserLabels();
+      }
       for (const p of pending) p.saved = true;
-      this.successBanner = `Saved ${pending.length} label description(s) to Gmail localStorage.`;
+      const renameMsg = renamedCount > 0 ? ` and renamed ${renamedCount} label(s)` : '';
+      this.successBanner = `Saved ${pending.length} label description(s)${renameMsg}.`;
     } catch (err) {
       this.errorBanner = err instanceof Error ? err.message : String(err);
     } finally {
@@ -900,10 +888,8 @@ export class GmailFilterPanel {
 
     if (this.activeView === 'settings') {
       body.appendChild(this.renderSettingsView());
-    } else if (this.activeView === 'refactor') {
-      body.appendChild(this.renderRefactorView());
     } else if (this.activeView === 'labels') {
-      body.appendChild(this.renderLabelGuideView());
+      body.appendChild(this.renderLabelsView());
     } else {
       body.appendChild(this.renderAnalyzeView());
     }
@@ -912,14 +898,8 @@ export class GmailFilterPanel {
 
     if (this.activeView === 'analyze' && this.analysis && this.analysis.rules.length > 0) {
       this.root.appendChild(this.renderFooter());
-    } else if (
-      this.activeView === 'refactor' &&
-      this.refactorAnalysis &&
-      this.refactorAnalysis.actions.length > 0
-    ) {
-      this.root.appendChild(this.renderRefactorFooter());
     } else if (this.activeView === 'labels' && this.proposedDescriptions.length > 0) {
-      this.root.appendChild(this.renderLabelGuideFooter());
+      this.root.appendChild(this.renderLabelsFooter());
     }
 
     if (prevScrollTop > 0) {
@@ -984,13 +964,7 @@ export class GmailFilterPanel {
     actions.append(settingsBtn, closeBtn);
     header.append(left, actions);
 
-    if (
-      this.loading ||
-      this.refining ||
-      this.generatingDesc ||
-      this.applyingRuleId ||
-      this.applyingRefactorId
-    ) {
+    if (this.loading || this.refining || this.generatingDesc || this.applyingRuleId) {
       const track = this.doc.createElement('div');
       track.className = 'ggf-progress-track';
       track.setAttribute('role', 'progressbar');
@@ -1009,7 +983,7 @@ export class GmailFilterPanel {
     tabs.className = 'ggf-tabs';
     tabs.setAttribute('role', 'tablist');
 
-    const makeTab = (id: 'analyze' | 'refactor' | 'labels', label: string) => {
+    const makeTab = (id: 'analyze' | 'labels', label: string) => {
       const btn = this.doc.createElement('button');
       btn.type = 'button';
       btn.className = 'ggf-tab';
@@ -1028,11 +1002,7 @@ export class GmailFilterPanel {
       return btn;
     };
 
-    tabs.append(
-      makeTab('analyze', 'New Rules'),
-      makeTab('refactor', 'Refactor'),
-      makeTab('labels', 'Label Guide')
-    );
+    tabs.append(makeTab('analyze', 'New Rules'), makeTab('labels', 'Labels'));
     return tabs;
   }
 
@@ -1630,607 +1600,167 @@ export class GmailFilterPanel {
     return box;
   }
 
-  private renderRefactorView(): HTMLElement {
-    const frag = this.doc.createElement('div');
-    frag.style.display = 'flex';
-    frag.style.flexDirection = 'column';
-    frag.style.gap = '12px';
-
-    const hasProposals = Boolean(
-      this.refactorAnalysis && this.refactorAnalysis.actions.length > 0 && !this.loading
-    );
-
-    if (hasProposals && !this.showRefactorControlsExpanded) {
-      const compactBar = this.doc.createElement('div');
-      compactBar.className = 'ggf-card';
-      compactBar.style.padding = '8px 12px';
-
-      const topRow = this.doc.createElement('div');
-      topRow.className = 'ggf-row-between';
-
-      const info = this.doc.createElement('span');
-      info.className = 'ggf-help-text';
-      info.textContent = `${this.refactorAnalysis!.existingLabelCount} labels · ${this.refactorAnalysis!.existingFilterCount} filters`;
-
-      const rightBtns = this.doc.createElement('div');
-      rightBtns.className = 'ggf-row';
-
-      const goalsBtn = this.doc.createElement('button');
-      goalsBtn.type = 'button';
-      goalsBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
-      goalsBtn.textContent = 'Goals';
-      goalsBtn.addEventListener('click', () => {
-        this.showRefactorControlsExpanded = true;
-        this.render();
-      });
-
-      const rereviewBtn = this.doc.createElement('button');
-      rereviewBtn.type = 'button';
-      rereviewBtn.className = 'ggf-btn ggf-btn-outlined ggf-btn-sm';
-      rereviewBtn.dataset.testid = 'refactor-analyze-btn';
-      rereviewBtn.disabled = this.loading || this.refining;
-      rereviewBtn.textContent = 'Re-review';
-      rereviewBtn.addEventListener('click', () => void this.handleAnalyzeRefactor());
-
-      rightBtns.append(goalsBtn, rereviewBtn);
-      topRow.append(info, rightBtns);
-      compactBar.appendChild(topRow);
-      frag.appendChild(compactBar);
-    } else {
-      const card = this.doc.createElement('div');
-      card.className = 'ggf-card';
-
-      const desc = this.doc.createElement('p');
-      desc.className = 'ggf-reasoning';
-      desc.textContent =
-        'Review your existing Gmail labels and filters to get proposed renames, nested hierarchies, label merges, or filter cleanups. Nothing changes until you accept a proposal.';
-
-      const instrField = this.doc.createElement('div');
-      instrField.className = 'ggf-field';
-      const instrLabel = this.doc.createElement('label');
-      instrLabel.textContent = 'Refactoring goals (optional)';
-      instrLabel.setAttribute('for', 'ggf-refactor-input');
-      const instrInput = this.doc.createElement('textarea');
-      instrInput.id = 'ggf-refactor-input';
-      instrInput.className = 'ggf-textarea';
-      instrInput.value = this.refactorInstructions;
-      instrInput.placeholder =
-        'e.g. "Nest Orders and Subito under Shopping/, merge duplicate promo filters"';
-      instrInput.addEventListener('input', () => {
-        this.refactorInstructions = instrInput.value;
-      });
-      instrField.append(instrLabel, instrInput);
-
-      const actionRow = this.doc.createElement('div');
-      actionRow.className = 'ggf-row-between';
-
-      const analyzeBtn = this.doc.createElement('button');
-      analyzeBtn.type = 'button';
-      analyzeBtn.className = 'ggf-btn ggf-btn-primary';
-      analyzeBtn.style.flex = '1';
-      analyzeBtn.dataset.testid = 'refactor-analyze-btn';
-      analyzeBtn.disabled = this.loading || this.refining;
-      if (this.loading) {
-        const sparkle = createSparkleLogo();
-        sparkle.setAttribute('class', 'ggf-sparkle-loading');
-        const path = sparkle.querySelector('path');
-        if (path) path.setAttribute('fill', 'currentColor');
-        const lbl = this.doc.createElement('span');
-        lbl.className = 'ggf-btn-label';
-        lbl.textContent = this.loadingMessage || 'Reviewing...';
-        analyzeBtn.append(sparkle, lbl);
-      } else {
-        analyzeBtn.textContent = 'Propose Label Refactors';
-      }
-      analyzeBtn.addEventListener('click', () => void this.handleAnalyzeRefactor());
-      actionRow.appendChild(analyzeBtn);
-
-      if (hasProposals) {
-        const hideBtn = this.doc.createElement('button');
-        hideBtn.type = 'button';
-        hideBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
-        hideBtn.textContent = 'Hide';
-        hideBtn.addEventListener('click', () => {
-          this.showRefactorControlsExpanded = false;
-          this.render();
-        });
-        actionRow.appendChild(hideBtn);
-      }
-
-      card.append(desc, instrField, actionRow);
-      frag.appendChild(card);
-    }
-
-    const savedLabels = Object.entries(this.labelNotes).filter(
-      ([, senders]) => Object.keys(senders).length > 0
-    );
-    if (savedLabels.length > 0) {
-      const details = this.doc.createElement('details');
-      details.className = 'ggf-details';
-      const summary = this.doc.createElement('summary');
-      summary.textContent = `Saved Sender Notes (${savedLabels.length} labels)`;
-      details.appendChild(summary);
-
-      for (const [labelName, senders] of savedLabels) {
-        const labelHeading = this.doc.createElement('div');
-        labelHeading.style.fontWeight = '500';
-        labelHeading.style.fontSize = '12px';
-        labelHeading.style.marginTop = '6px';
-        labelHeading.textContent = labelName;
-        const ul = this.doc.createElement('ul');
-        ul.className = 'ggf-subjects';
-        for (const [sender, meta] of Object.entries(senders)) {
-          const li = this.doc.createElement('li');
-          li.textContent = `${sender} — ${meta.note}`;
-          ul.appendChild(li);
-        }
-        details.append(labelHeading, ul);
-      }
-      frag.appendChild(details);
-    }
-
-    if (this.loading && !this.refactorAnalysis) {
-      for (let i = 0; i < 3; i++) {
-        const sk = this.doc.createElement('div');
-        sk.className = 'ggf-skeleton-card';
-        const l1 = this.doc.createElement('div');
-        l1.className = 'ggf-skeleton-line ggf-sk-title';
-        const l2 = this.doc.createElement('div');
-        l2.className = 'ggf-skeleton-line ggf-sk-med';
-        const l3 = this.doc.createElement('div');
-        l3.className = 'ggf-skeleton-line ggf-sk-short';
-        sk.append(l1, l2, l3);
-        frag.appendChild(sk);
-      }
-    }
-
-    if (this.refactorAnalysis) {
-      const summary = this.doc.createElement('div');
-      summary.className = 'ggf-banner ggf-banner-info';
-      summary.textContent = `${this.refactorAnalysis.summary} (${this.refactorAnalysis.existingLabelCount} labels, ${this.refactorAnalysis.existingFilterCount} filters)`;
-      frag.appendChild(summary);
-
-      if (this.refactorAnalysis.actions.length === 0) {
-        const empty = this.doc.createElement('p');
-        empty.className = 'ggf-help-text';
-        empty.textContent = 'Your current labels and filters already look clean — no refactors proposed.';
-        frag.appendChild(empty);
-      } else {
-        const unapplied = this.refactorAnalysis.actions.filter((a) => !a.applied);
-        if (unapplied.length > 0) {
-          // Refine refactor proposals card (matches New Rules workflow)
-          const refineCard = this.doc.createElement('div');
-          refineCard.className = 'ggf-refine-card';
-          const refineLabel = this.doc.createElement('label');
-          refineLabel.className = 'ggf-section-label';
-          refineLabel.textContent = 'Refine refactor proposals with Gemini';
-          refineLabel.setAttribute('for', 'ggf-refactor-refine-input');
-
-          const refineInput = this.doc.createElement('textarea');
-          refineInput.id = 'ggf-refactor-refine-input';
-          refineInput.className = 'ggf-textarea';
-          refineInput.value = this.refactorRefinementPrompt;
-          refineInput.disabled = this.refining || this.loading;
-          refineInput.placeholder =
-            'e.g. "Keep Finance separate, rename Orders to Shopping/Orders instead"';
-          refineInput.addEventListener('input', () => {
-            this.refactorRefinementPrompt = refineInput.value;
-            const btn = this.shadow.querySelector<HTMLButtonElement>('[data-testid="refactor-refine-btn"]');
-            if (btn) btn.disabled = this.refining || this.loading || !this.refactorRefinementPrompt.trim();
-          });
-
-          const refineRow = this.doc.createElement('div');
-          refineRow.className = 'ggf-refine-row';
-          const refineBtn = this.doc.createElement('button');
-          refineBtn.type = 'button';
-          refineBtn.className = 'ggf-btn ggf-btn-tonal ggf-btn-sm';
-          refineBtn.dataset.testid = 'refactor-refine-btn';
-          refineBtn.disabled = this.refining || this.loading || !this.refactorRefinementPrompt.trim();
-          if (this.refining) {
-            const sparkle = createSparkleLogo();
-            sparkle.setAttribute('class', 'ggf-sparkle-loading');
-            const path = sparkle.querySelector('path');
-            if (path) path.setAttribute('fill', 'currentColor');
-            const lbl = this.doc.createElement('span');
-            lbl.className = 'ggf-btn-label';
-            lbl.textContent = 'Refining...';
-            refineBtn.append(sparkle, lbl);
-          } else {
-            refineBtn.textContent = 'Refine Proposals';
-          }
-          refineBtn.addEventListener('click', () => void this.handleRefineRefactor());
-          refineRow.appendChild(refineBtn);
-
-          refineCard.append(refineLabel, refineInput, refineRow);
-          frag.appendChild(refineCard);
-
-          const selectedCount = unapplied.filter((a) => a.selected !== false).length;
-          const selBar = this.doc.createElement('div');
-          selBar.className = 'ggf-selection-bar';
-          const countSpan = this.doc.createElement('span');
-          countSpan.textContent = `${selectedCount} of ${unapplied.length} selected`;
-
-          const selActions = this.doc.createElement('div');
-          selActions.className = 'ggf-selection-actions';
-          const allBtn = this.doc.createElement('button');
-          allBtn.type = 'button';
-          allBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
-          allBtn.textContent = 'Select all';
-          allBtn.addEventListener('click', () => {
-            for (const a of unapplied) a.selected = true;
-            this.render();
-          });
-          const noneBtn = this.doc.createElement('button');
-          noneBtn.type = 'button';
-          noneBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
-          noneBtn.textContent = 'None';
-          noneBtn.addEventListener('click', () => {
-            for (const a of unapplied) a.selected = false;
-            this.render();
-          });
-          selActions.append(allBtn, noneBtn);
-          selBar.append(countSpan, selActions);
-          frag.appendChild(selBar);
-        }
-
-        for (const action of this.refactorAnalysis.actions) {
-          frag.appendChild(this.renderRefactorCard(action));
-        }
-      }
-    }
-
-    return frag;
-  }
-
-  private renderRefactorCard(action: ProposedRefactorAction): HTMLElement {
-    const isSelected = action.selected !== false;
-    const card = this.doc.createElement('div');
-    const stateClass = action.applied
-      ? ' ggf-rule-applied'
-      : isSelected
-        ? ' ggf-rule-selected'
-        : ' ggf-rule-unselected';
-    card.className = `ggf-rule-card${stateClass}`;
-
-    const header = this.doc.createElement('div');
-    header.className = 'ggf-rule-header';
-
-    const titleWrap = this.doc.createElement('div');
-    titleWrap.className = 'ggf-rule-title-wrap';
-    if (!action.applied) {
-      const cb = this.doc.createElement('input');
-      cb.type = 'checkbox';
-      cb.className = 'ggf-rule-check';
-      cb.checked = isSelected;
-      cb.disabled = this.loading || this.refining;
-      cb.addEventListener('change', () => {
-        action.selected = cb.checked;
-        this.render();
-      });
-      titleWrap.appendChild(cb);
-    }
-
-    const title = this.doc.createElement('h3');
-    title.className = 'ggf-rule-title';
-    title.textContent = action.title;
-    titleWrap.appendChild(title);
-
-    const typeLabels: Record<ProposedRefactorAction['type'], string> = {
-      rename_label: 'Rename',
-      merge_labels: 'Merge',
-      update_filter: 'Update Filter',
-      delete_filter: 'Delete Filter',
-    };
-    const badge = this.doc.createElement('span');
-    badge.className = action.applied
-      ? 'ggf-badge ggf-badge-high'
-      : action.type === 'delete_filter'
-        ? 'ggf-badge ggf-badge-low'
-        : 'ggf-badge ggf-badge-medium';
-    badge.textContent = action.applied ? 'Accepted' : typeLabels[action.type];
-    header.append(titleWrap, badge);
-
-    const diffBox = this.renderRefactorDiff(action);
-    const reasoning = this.doc.createElement('p');
-    reasoning.className = 'ggf-reasoning';
-    reasoning.textContent = action.reasoning;
-
-    card.append(header, diffBox, reasoning);
-
-    // Editable target label for rename/merge proposals (mirrors New Rules inline editing)
-    if (
-      (action.type === 'rename_label' || action.type === 'merge_labels') &&
-      action.targetLabelName !== undefined
-    ) {
-      const targetRow = this.doc.createElement('div');
-      targetRow.className = 'ggf-label-input-row';
-      const cap = this.doc.createElement('span');
-      cap.className = 'ggf-help-text';
-      cap.textContent = 'Target:';
-      const input = this.doc.createElement('input');
-      input.type = 'text';
-      input.className = 'ggf-input';
-      input.value = action.targetLabelName;
-      input.disabled = Boolean(action.applied);
-      input.addEventListener('input', () => {
-        action.targetLabelName = input.value;
-      });
-      targetRow.append(cap, input);
-      card.appendChild(targetRow);
-    }
-
-    const actionsRow = this.doc.createElement('div');
-    actionsRow.className = 'ggf-rule-actions';
-
-    const previewQuery = action.sourceLabelName
-      ? `label:"${action.sourceLabelName}"`
-      : action.currentFilter
-        ? buildGmailSearchQuery(action.currentFilter.criteria)
-        : action.newCriteria
-          ? buildGmailSearchQuery(action.newCriteria)
-          : '';
-
-    if (previewQuery) {
-      const previewBtn = this.doc.createElement('button');
-      previewBtn.type = 'button';
-      previewBtn.className = 'ggf-btn ggf-btn-text ggf-btn-sm';
-      previewBtn.textContent = 'Preview in Gmail';
-      previewBtn.addEventListener('click', () => {
-        this.onPreviewSearch(previewQuery);
-      });
-      actionsRow.appendChild(previewBtn);
-    } else {
-      actionsRow.appendChild(this.doc.createElement('span'));
-    }
-
-    const applyBtn = this.doc.createElement('button');
-    applyBtn.type = 'button';
-    applyBtn.className = action.applied
-      ? 'ggf-btn ggf-btn-outlined ggf-btn-sm'
-      : 'ggf-btn ggf-btn-tonal ggf-btn-sm';
-    applyBtn.disabled =
-      Boolean(action.applied) || this.applyingRefactorId === action.id || this.loading || this.refining;
-    applyBtn.textContent = action.applied
-      ? 'Accepted'
-      : this.applyingRefactorId === action.id
-        ? 'Applying...'
-        : 'Accept Proposal';
-    applyBtn.addEventListener('click', () => void this.handleApplyRefactorAction(action));
-    actionsRow.appendChild(applyBtn);
-
-    const refactorCoherenceBox = this.renderCoherenceReviewBox(
-      action.id,
-      () => void this.handleApplyRefactorAction(action, true),
-      (redirectText) => {
-        this.coherenceReviews.delete(action.id);
-        this.refactorRefinementPrompt = `Regarding "${action.title}": ${redirectText}`;
-        void this.handleRefineRefactor();
-      }
-    );
-    if (refactorCoherenceBox) {
-      card.appendChild(refactorCoherenceBox);
-    }
-
-    card.appendChild(actionsRow);
-    return card;
-  }
-
-  private renderRefactorDiff(action: ProposedRefactorAction): HTMLElement {
+  private renderRenameProposalBox(opts: {
+    currentName: string;
+    suggestedName: string;
+    reason?: string;
+    applyRename: boolean;
+    disabled: boolean;
+    onNameChange: (val: string) => void;
+    onToggleApply: (checked: boolean) => void;
+  }): HTMLElement {
     const box = this.doc.createElement('div');
     box.className = 'ggf-diff-box';
 
-    const renderFilterRow = (
-      kind: 'before' | 'after',
-      tagText: string,
-      criteria: ProposedRefactorAction['newCriteria'],
-      labels: string[],
-      flags: { archive: boolean; markRead: boolean; star: boolean; neverSpam: boolean }
-    ) => {
-      const row = this.doc.createElement('div');
-      row.className = `ggf-diff-row ggf-diff-${kind}`;
+    const before = this.doc.createElement('div');
+    before.className = 'ggf-diff-row ggf-diff-before';
+    const bTag = this.doc.createElement('span');
+    bTag.className = 'ggf-diff-tag';
+    bTag.textContent = 'Current label name';
+    const bChip = this.doc.createElement('span');
+    bChip.className = 'ggf-chip';
+    bChip.textContent = opts.currentName;
+    before.append(bTag, bChip);
 
-      const tag = this.doc.createElement('span');
-      tag.className = 'ggf-diff-tag';
-      tag.textContent = tagText;
-      row.appendChild(tag);
+    const arrow = this.doc.createElement('div');
+    arrow.className = 'ggf-diff-arrow';
+    arrow.textContent = '↓';
 
-      const chips = this.doc.createElement('div');
-      chips.className = 'ggf-chips';
-      const addChip = (text: string) => {
-        const chip = this.doc.createElement('span');
-        chip.className = 'ggf-chip';
-        chip.textContent = text;
-        chips.appendChild(chip);
-      };
-      if (criteria?.from) addChip(`from:${criteria.from}`);
-      if (criteria?.to) addChip(`to:${criteria.to}`);
-      if (criteria?.subject) addChip(`subject:${criteria.subject}`);
-      if (criteria?.query) addChip(criteria.query);
-      if (criteria?.negatedQuery) addChip(`-(${criteria.negatedQuery})`);
-      if (criteria?.hasAttachment) addChip('has:attachment');
-      if (chips.childElementCount > 0) {
-        row.appendChild(chips);
-      }
+    const after = this.doc.createElement('div');
+    after.className = 'ggf-diff-row ggf-diff-after';
+    const aTag = this.doc.createElement('span');
+    aTag.className = 'ggf-diff-tag';
+    aTag.textContent = 'Suggested label name';
+    const aChip = this.doc.createElement('span');
+    aChip.className = 'ggf-chip';
+    aChip.textContent = opts.suggestedName;
+    after.append(aTag, aChip);
 
-      const meta = this.doc.createElement('div');
-      meta.className = 'ggf-diff-meta';
-      const parts: string[] = [];
-      if (labels.length > 0) parts.push(`Label: ${labels.join(', ')}`);
-      if (flags.archive) parts.push('Skip Inbox');
-      if (flags.markRead) parts.push('Mark read');
-      if (flags.star) parts.push('Star');
-      if (flags.neverSpam) parts.push('Never spam');
-      meta.textContent = parts.length > 0 ? parts.join(' · ') : 'No label actions';
-      row.appendChild(meta);
+    box.append(before, arrow, after);
 
-      return row;
-    };
-
-    if (action.type === 'rename_label' || action.type === 'merge_labels') {
-      const before = this.doc.createElement('div');
-      before.className = 'ggf-diff-row ggf-diff-before';
-      const bTag = this.doc.createElement('span');
-      bTag.className = 'ggf-diff-tag';
-      bTag.textContent = action.type === 'merge_labels' ? 'Merge from' : 'Current label';
-      const bVal = this.doc.createElement('span');
-      bVal.className = 'ggf-chip';
-      bVal.textContent = action.sourceLabelName || '(unknown)';
-      before.append(bTag, bVal);
-
-      const arrow = this.doc.createElement('div');
-      arrow.className = 'ggf-diff-arrow';
-      arrow.textContent = '↓';
-
-      const after = this.doc.createElement('div');
-      after.className = 'ggf-diff-row ggf-diff-after';
-      const aTag = this.doc.createElement('span');
-      aTag.className = 'ggf-diff-tag';
-      aTag.textContent = action.type === 'merge_labels' ? 'Into target label' : 'New label';
-      const aVal = this.doc.createElement('span');
-      aVal.className = 'ggf-chip';
-      aVal.textContent = action.targetLabelName || '(unknown)';
-      after.append(aTag, aVal);
-
-      box.append(before, arrow, after);
-      return box;
+    if (opts.reason) {
+      const reasonEl = this.doc.createElement('p');
+      reasonEl.className = 'ggf-reasoning';
+      reasonEl.style.marginTop = '2px';
+      reasonEl.textContent = opts.reason;
+      box.appendChild(reasonEl);
     }
 
-    if (action.type === 'update_filter') {
-      if (action.currentFilter) {
-        box.appendChild(
-          renderFilterRow(
-            'before',
-            'Current filter',
-            action.currentFilter.criteria,
-            action.currentFilter.labelNames,
-            action.currentFilter
-          )
-        );
-      } else if (action.filterId) {
-        const before = this.doc.createElement('div');
-        before.className = 'ggf-diff-row ggf-diff-before';
-        const tag = this.doc.createElement('span');
-        tag.className = 'ggf-diff-tag';
-        tag.textContent = 'Current filter';
-        const idChip = this.doc.createElement('span');
-        idChip.className = 'ggf-chip';
-        idChip.textContent = action.filterId;
-        before.append(tag, idChip);
-        box.appendChild(before);
-      }
+    const editRow = this.doc.createElement('div');
+    editRow.className = 'ggf-label-input-row';
+    const cap = this.doc.createElement('span');
+    cap.className = 'ggf-help-text';
+    cap.textContent = 'New name:';
+    const input = this.doc.createElement('input');
+    input.type = 'text';
+    input.className = 'ggf-input';
+    input.value = opts.suggestedName;
+    input.disabled = opts.disabled;
+    input.addEventListener('input', () => {
+      aChip.textContent = input.value.trim() || opts.currentName;
+      opts.onNameChange(input.value);
+    });
+    editRow.append(cap, input);
 
-      const arrow = this.doc.createElement('div');
-      arrow.className = 'ggf-diff-arrow';
-      arrow.textContent = '↓';
-      box.appendChild(arrow);
+    const cbLabel = this.doc.createElement('label');
+    cbLabel.className = 'ggf-checkbox-label';
+    const cb = this.doc.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = opts.applyRename;
+    cb.disabled = opts.disabled;
+    cb.addEventListener('change', () => {
+      opts.onToggleApply(cb.checked);
+    });
+    cbLabel.append(cb, this.doc.createTextNode('Rename label in Gmail when saving'));
 
-      if (action.newActions) {
-        box.appendChild(
-          renderFilterRow(
-            'after',
-            'Updated filter',
-            action.newCriteria,
-            action.newActions.labelName ? [action.newActions.labelName] : [],
-            action.newActions
-          )
-        );
-      }
-      return box;
-    }
-
-    // delete_filter
-    if (action.currentFilter) {
-      box.appendChild(
-        renderFilterRow(
-          'before',
-          'Filter to remove',
-          action.currentFilter.criteria,
-          action.currentFilter.labelNames,
-          action.currentFilter
-        )
-      );
-    } else if (action.filterId) {
-      const before = this.doc.createElement('div');
-      before.className = 'ggf-diff-row ggf-diff-before';
-      const tag = this.doc.createElement('span');
-      tag.className = 'ggf-diff-tag';
-      tag.textContent = 'Filter to remove';
-      const idChip = this.doc.createElement('span');
-      idChip.className = 'ggf-chip';
-      idChip.textContent = action.filterId;
-      before.append(tag, idChip);
-      box.appendChild(before);
-    }
-
+    box.append(editRow, cbLabel);
     return box;
   }
 
-  private renderRefactorFooter(): HTMLElement {
-    const footer = this.doc.createElement('div');
-    footer.className = 'ggf-footer';
-
-    const pendingCount = this.refactorAnalysis?.actions.filter((a) => !a.applied).length ?? 0;
-    const selectedCount =
-      this.refactorAnalysis?.actions.filter((a) => !a.applied && a.selected !== false).length ?? 0;
-
-    const info = this.doc.createElement('span');
-    info.className = 'ggf-help-text';
-    info.textContent = `${pendingCount} proposed`;
-
-    const applyBtn = this.doc.createElement('button');
-    applyBtn.type = 'button';
-    applyBtn.className = 'ggf-btn ggf-btn-primary ggf-btn-sm';
-    applyBtn.disabled = selectedCount === 0 || this.loading || this.refining;
-    applyBtn.textContent =
-      pendingCount === 0
-        ? 'All Accepted'
-        : selectedCount === 0
-          ? 'Select Proposals'
-          : `Accept Selected (${selectedCount})`;
-    applyBtn.addEventListener('click', () => void this.handleApplySelectedRefactors());
-
-    footer.append(info, applyBtn);
-    return footer;
-  }
-
-  private renderLabelGuideView(): HTMLElement {
+  private renderLabelsView(): HTMLElement {
     const frag = this.doc.createElement('div');
     frag.style.display = 'flex';
     frag.style.flexDirection = 'column';
     frag.style.gap = '12px';
 
-    // Auto-describe ALL existing labels & cross-label exceptions
-    const autoCard = this.doc.createElement('div');
-    autoCard.className = 'ggf-card';
+    // Primary card: Change Label Logic (replaces the old Refactor section)
+    const logicCard = this.doc.createElement('div');
+    logicCard.className = 'ggf-card';
 
-    const autoDesc = this.doc.createElement('p');
-    autoDesc.className = 'ggf-reasoning';
-    autoDesc.textContent =
-      'Let Gemini review all your existing labels & filters and propose a purpose + explicit cross-label exceptions for every label.';
+    const logicHeading = this.doc.createElement('p');
+    logicHeading.className = 'ggf-section-label';
+    logicHeading.textContent = 'Change Label Logic';
 
-    const autoBtn = this.doc.createElement('button');
-    autoBtn.type = 'button';
-    autoBtn.className = 'ggf-btn ggf-btn-primary';
-    autoBtn.dataset.testid = 'generate-all-desc-btn';
-    autoBtn.disabled = this.generatingDesc || this.loading;
-    if (this.generatingDesc) {
+    const logicDesc = this.doc.createElement('p');
+    logicDesc.className = 'ggf-reasoning';
+    logicDesc.textContent =
+      'Want to change what your labels do? Describe the change below — Gemini will update the affected label descriptions & exceptions, and propose renaming any label whose name no longer matches its function.';
+
+    const logicField = this.doc.createElement('div');
+    logicField.className = 'ggf-field';
+    const logicInput = this.doc.createElement('textarea');
+    logicInput.id = 'ggf-logic-change-input';
+    logicInput.className = 'ggf-textarea';
+    logicInput.dataset.testid = 'logic-change-input';
+    logicInput.value = this.labelLogicPrompt;
+    logicInput.disabled = this.generatingDesc || this.loading;
+    logicInput.placeholder =
+      'e.g. "Move tech newsletters out of Dev into Newsletters, and expand Uni to also include courses & workshops"';
+    logicInput.addEventListener('input', () => {
+      this.labelLogicPrompt = logicInput.value;
+      const btn = this.shadow.querySelector<HTMLButtonElement>('[data-testid="change-logic-btn"]');
+      if (btn) btn.disabled = this.generatingDesc || this.loading || !this.labelLogicPrompt.trim();
+    });
+    logicField.appendChild(logicInput);
+
+    const logicBtnRow = this.doc.createElement('div');
+    logicBtnRow.className = 'ggf-row-between';
+
+    const changeLogicBtn = this.doc.createElement('button');
+    changeLogicBtn.type = 'button';
+    changeLogicBtn.className = 'ggf-btn ggf-btn-primary';
+    changeLogicBtn.style.flex = '1';
+    changeLogicBtn.dataset.testid = 'change-logic-btn';
+    changeLogicBtn.disabled =
+      this.generatingDesc || this.loading || !this.labelLogicPrompt.trim();
+    if (this.generatingDesc && this.labelLogicPrompt.trim()) {
       const sparkle = createSparkleLogo();
       sparkle.setAttribute('class', 'ggf-sparkle-loading');
       const path = sparkle.querySelector('path');
       if (path) path.setAttribute('fill', 'currentColor');
       const lbl = this.doc.createElement('span');
       lbl.className = 'ggf-btn-label';
-      lbl.textContent = this.loadingMessage || 'Describing all labels...';
+      lbl.textContent = this.loadingMessage || 'Updating logic...';
+      changeLogicBtn.append(sparkle, lbl);
+    } else {
+      changeLogicBtn.textContent = 'Propose Logic Changes';
+    }
+    changeLogicBtn.addEventListener('click', () => void this.handleChangeLabelLogic());
+
+    const autoBtn = this.doc.createElement('button');
+    autoBtn.type = 'button';
+    autoBtn.className = 'ggf-btn ggf-btn-tonal ggf-btn-sm';
+    autoBtn.dataset.testid = 'generate-all-desc-btn';
+    autoBtn.disabled = this.generatingDesc || this.loading;
+    if (this.generatingDesc && !this.labelLogicPrompt.trim()) {
+      const sparkle = createSparkleLogo();
+      sparkle.setAttribute('class', 'ggf-sparkle-loading');
+      const path = sparkle.querySelector('path');
+      if (path) path.setAttribute('fill', 'currentColor');
+      const lbl = this.doc.createElement('span');
+      lbl.className = 'ggf-btn-label';
+      lbl.textContent = this.loadingMessage || 'Describing...';
       autoBtn.append(sparkle, lbl);
     } else {
-      autoBtn.textContent = `Auto-Describe All Labels (${this.userLabels.length || 'Gmail'})`;
+      autoBtn.textContent = `Auto-Describe All (${this.userLabels.length || 'Gmail'})`;
     }
     autoBtn.addEventListener('click', () => void this.handleGenerateAllLabelDescriptions());
 
-    autoCard.append(autoDesc, autoBtn);
-    frag.appendChild(autoCard);
+    logicBtnRow.append(changeLogicBtn, autoBtn);
+    logicCard.append(logicHeading, logicDesc, logicField, logicBtnRow);
+    frag.appendChild(logicCard);
 
-    // Proposed batch label descriptions (selectable, inline-editable before saving)
+    // Proposed batch label descriptions (with visual rename proposals when name diverges from function)
     if (this.proposedDescriptions.length > 0) {
       const unapplied = this.proposedDescriptions.filter((p) => !p.saved);
       if (unapplied.length > 0) {
@@ -2265,6 +1795,10 @@ export class GmailFilterPanel {
 
       for (const item of this.proposedDescriptions) {
         const isSelected = item.selected !== false;
+        const hasRename = Boolean(
+          item.suggestedNewName &&
+            item.suggestedNewName.trim().toLowerCase() !== item.labelName.trim().toLowerCase()
+        );
         const pCard = this.doc.createElement('div');
         const stateClass = item.saved
           ? ' ggf-rule-applied'
@@ -2295,9 +1829,37 @@ export class GmailFilterPanel {
         titleWrap.appendChild(title);
 
         const badge = this.doc.createElement('span');
-        badge.className = item.saved ? 'ggf-badge ggf-badge-high' : 'ggf-badge ggf-badge-medium';
-        badge.textContent = item.saved ? 'Saved' : 'Proposed';
+        badge.className = item.saved
+          ? 'ggf-badge ggf-badge-high'
+          : hasRename
+            ? 'ggf-badge ggf-badge-low'
+            : 'ggf-badge ggf-badge-medium';
+        badge.textContent = item.saved
+          ? 'Saved'
+          : hasRename
+            ? 'Rename Suggested'
+            : 'Proposed';
         head.append(titleWrap, badge);
+
+        pCard.appendChild(head);
+
+        if (hasRename && item.suggestedNewName) {
+          pCard.appendChild(
+            this.renderRenameProposalBox({
+              currentName: item.labelName,
+              suggestedName: item.suggestedNewName,
+              reason: item.renameReason,
+              applyRename: item.applyRename !== false,
+              disabled: Boolean(item.saved) || this.generatingDesc,
+              onNameChange: (val) => {
+                item.suggestedNewName = val;
+              },
+              onToggleApply: (checked) => {
+                item.applyRename = checked;
+              },
+            })
+          );
+        }
 
         const area = this.doc.createElement('textarea');
         area.className = 'ggf-textarea';
@@ -2324,11 +1886,15 @@ export class GmailFilterPanel {
           ? 'ggf-btn ggf-btn-outlined ggf-btn-sm'
           : 'ggf-btn ggf-btn-tonal ggf-btn-sm';
         saveOneBtn.disabled = Boolean(item.saved) || this.generatingDesc;
-        saveOneBtn.textContent = item.saved ? 'Saved' : 'Accept & Save';
+        saveOneBtn.textContent = item.saved
+          ? 'Saved'
+          : hasRename && item.applyRename !== false
+            ? 'Rename & Save'
+            : 'Accept & Save';
         saveOneBtn.addEventListener('click', () => void this.handleSaveProposedDescription(item));
 
         actionsRow.append(previewBtn, saveOneBtn);
-        pCard.append(head, area, actionsRow);
+        pCard.append(area, actionsRow);
         frag.appendChild(pCard);
       }
     }
@@ -2340,7 +1906,7 @@ export class GmailFilterPanel {
             const d = this.doc.createElement('details');
             d.className = 'ggf-details';
             const s = this.doc.createElement('summary');
-            s.textContent = 'Generate description for a specific label';
+            s.textContent = 'Describe a specific label';
             d.appendChild(s);
             return d;
           })()
@@ -2444,7 +2010,7 @@ export class GmailFilterPanel {
 
     const genBtn = this.doc.createElement('button');
     genBtn.type = 'button';
-    genBtn.className = 'ggf-btn ggf-btn-primary';
+    genBtn.className = 'ggf-btn ggf-btn-tonal';
     genBtn.dataset.testid = 'generate-desc-btn';
     genBtn.disabled =
       this.generatingDesc || !this.descLabelName.trim() || !this.descUserPrompt.trim();
@@ -2468,6 +2034,10 @@ export class GmailFilterPanel {
 
     // Proposed / Draft description card (proposal-first: review/edit before saving)
     if (this.descDraft) {
+      const hasDraftRename = Boolean(
+        this.descSuggestedNewName.trim() &&
+          this.descSuggestedNewName.trim().toLowerCase() !== this.descLabelName.trim().toLowerCase()
+      );
       const draftCard = this.doc.createElement('div');
       draftCard.className = 'ggf-rule-card ggf-rule-selected';
 
@@ -2477,9 +2047,29 @@ export class GmailFilterPanel {
       dTitle.className = 'ggf-rule-title';
       dTitle.textContent = `Proposed description for "${this.descLabelName || 'Label'}"`;
       const dBadge = this.doc.createElement('span');
-      dBadge.className = 'ggf-badge ggf-badge-medium';
-      dBadge.textContent = 'Draft';
+      dBadge.className = hasDraftRename ? 'ggf-badge ggf-badge-low' : 'ggf-badge ggf-badge-medium';
+      dBadge.textContent = hasDraftRename ? 'Rename Suggested' : 'Draft';
       dHead.append(dTitle, dBadge);
+
+      draftCard.appendChild(dHead);
+
+      if (hasDraftRename) {
+        draftCard.appendChild(
+          this.renderRenameProposalBox({
+            currentName: this.descLabelName,
+            suggestedName: this.descSuggestedNewName,
+            reason: this.descRenameReason,
+            applyRename: this.descApplyRename,
+            disabled: this.generatingDesc,
+            onNameChange: (val) => {
+              this.descSuggestedNewName = val;
+            },
+            onToggleApply: (checked) => {
+              this.descApplyRename = checked;
+            },
+          })
+        );
+      }
 
       const draftArea = this.doc.createElement('textarea');
       draftArea.className = 'ggf-textarea';
@@ -2498,6 +2088,9 @@ export class GmailFilterPanel {
       discardBtn.textContent = 'Discard';
       discardBtn.addEventListener('click', () => {
         this.descDraft = '';
+        this.descSuggestedNewName = '';
+        this.descRenameReason = '';
+        this.descApplyRename = false;
         this.render();
       });
 
@@ -2505,12 +2098,42 @@ export class GmailFilterPanel {
       saveBtn.type = 'button';
       saveBtn.className = 'ggf-btn ggf-btn-primary ggf-btn-sm';
       saveBtn.dataset.testid = 'save-desc-btn';
-      saveBtn.textContent = 'Save Description';
+      saveBtn.textContent =
+        hasDraftRename && this.descApplyRename ? 'Rename & Save' : 'Save Description';
       saveBtn.addEventListener('click', () => void this.handleSaveLabelDescription());
 
       dActions.append(discardBtn, saveBtn);
-      draftCard.append(dHead, draftArea, dActions);
+      draftCard.append(draftArea, dActions);
       frag.appendChild(draftCard);
+    }
+
+    // Collapsible Saved Sender Notes (retained from the old Refactor view)
+    const savedNotesLabels = Object.entries(this.labelNotes).filter(
+      ([, senders]) => Object.keys(senders).length > 0
+    );
+    if (savedNotesLabels.length > 0) {
+      const details = this.doc.createElement('details');
+      details.className = 'ggf-details';
+      const summary = this.doc.createElement('summary');
+      summary.textContent = `Saved Sender Notes (${savedNotesLabels.length} labels)`;
+      details.appendChild(summary);
+
+      for (const [labelName, senders] of savedNotesLabels) {
+        const labelHeading = this.doc.createElement('div');
+        labelHeading.style.fontWeight = '500';
+        labelHeading.style.fontSize = '12px';
+        labelHeading.style.marginTop = '6px';
+        labelHeading.textContent = labelName;
+        const ul = this.doc.createElement('ul');
+        ul.className = 'ggf-subjects';
+        for (const [sender, meta] of Object.entries(senders)) {
+          const li = this.doc.createElement('li');
+          li.textContent = `${sender} — ${meta.note}`;
+          ul.appendChild(li);
+        }
+        details.append(labelHeading, ul);
+      }
+      frag.appendChild(details);
     }
 
     // Saved label descriptions list
@@ -2550,6 +2173,9 @@ export class GmailFilterPanel {
         editBtn.addEventListener('click', () => {
           this.descLabelName = labelName;
           this.descDraft = meta.description;
+          this.descSuggestedNewName = '';
+          this.descRenameReason = '';
+          this.descApplyRename = false;
           this.render(true);
         });
 
@@ -2568,7 +2194,7 @@ export class GmailFilterPanel {
     return frag;
   }
 
-  private renderLabelGuideFooter(): HTMLElement {
+  private renderLabelsFooter(): HTMLElement {
     const footer = this.doc.createElement('div');
     footer.className = 'ggf-footer';
 
@@ -2594,8 +2220,8 @@ export class GmailFilterPanel {
       pendingCount === 0
         ? 'All Saved'
         : selectedCount === 0
-          ? 'Select Descriptions'
-          : `Save Selected (${selectedCount})`;
+          ? 'Select Updates'
+          : `Apply Selected (${selectedCount})`;
     saveSelectedBtn.addEventListener('click', () => void this.handleSaveSelectedDescriptions());
 
     footer.append(clearBtn, saveSelectedBtn);

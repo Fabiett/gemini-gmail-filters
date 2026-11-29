@@ -10,21 +10,18 @@ import {
 } from '../shared/storage';
 import {
   AnalysisResult,
-  ApplyRefactorResult,
   ApplyRuleResult,
   AuthStatus,
   ExtensionMessage,
   ExtensionResponse,
-  RefactorAnalysisResult,
 } from '../shared/types';
 import {
   checkOperationCoherence,
   generateAllLabelDescriptions,
   generateLabelDescription,
   generateLabelingRules,
-  generateRefactorSuggestions,
+  proposeLabelLogicChanges,
   refineLabelingRules,
-  refineRefactorSuggestions,
 } from './gemini-api';
 import { GmailApiClient, GmailAuthError } from './gmail-api';
 import {
@@ -343,7 +340,7 @@ async function handleMessage(
       }
     }
 
-    case 'ANALYZE_REFACTOR': {
+    case 'CHANGE_LABEL_LOGIC': {
       const settings = await loadSettings();
       const token = await getValidAccessToken();
       if (!token) {
@@ -355,28 +352,25 @@ async function handleMessage(
 
       const gmail = new GmailApiClient(token.accessToken);
       try {
-        onProgress?.('Reading existing labels & filters...');
-        const [existingLabels, existingFilters] = await Promise.all([
-          gmail.listLabels(),
-          gmail.listFilters(),
-        ]);
+        onProgress?.('Reading labels & filters...');
+        const [existingLabels, existingFilters, existingLabelNotes, existingLabelDescriptions] =
+          await Promise.all([
+            gmail.listLabels(),
+            gmail.listFilters(),
+            loadLabelNotes(),
+            loadLabelDescriptions(),
+          ]);
 
-        onProgress?.('Asking Gemini for label refactoring ideas...');
-        const refactor = await generateRefactorSuggestions({
+        onProgress?.('Asking Gemini for updated label logic & names...');
+        return await proposeLabelLogicChanges({
           apiKey: settings.geminiApiKey,
           model: settings.geminiModel,
+          userPrompt: message.userPrompt,
           existingLabels,
           existingFilters,
-          customInstructions: message.customInstructions,
+          existingLabelNotes,
+          existingLabelDescriptions,
         });
-
-        const result: RefactorAnalysisResult = {
-          existingLabelCount: existingLabels.filter((l) => l.type === 'user').length,
-          existingFilterCount: existingFilters.length,
-          summary: refactor.summary,
-          actions: refactor.actions,
-        };
-        return result;
       } catch (err) {
         if (err instanceof GmailAuthError) {
           await signOutFromGoogle();
@@ -385,81 +379,20 @@ async function handleMessage(
       }
     }
 
-    case 'REFINE_REFACTOR': {
-      const settings = await loadSettings();
-      const token = await getValidAccessToken();
-      if (!token) {
-        throw new Error('Please connect your Gmail account first.');
-      }
-      if (!settings.geminiApiKey) {
-        throw new Error('Please add your Gemini API key in Settings first.');
-      }
-
-      const gmail = new GmailApiClient(token.accessToken);
-      try {
-        onProgress?.('Refining refactor proposals...');
-        const [existingLabels, existingFilters] = await Promise.all([
-          gmail.listLabels(),
-          gmail.listFilters(),
-        ]);
-
-        const refined = await refineRefactorSuggestions({
-          apiKey: settings.geminiApiKey,
-          model: settings.geminiModel,
-          currentActions: message.currentActions,
-          refinementPrompt: message.refinementPrompt,
-          existingLabels,
-          existingFilters,
-        });
-
-        const result: RefactorAnalysisResult = {
-          existingLabelCount: existingLabels.filter((l) => l.type === 'user').length,
-          existingFilterCount: existingFilters.length,
-          summary: refined.summary,
-          actions: refined.actions,
-        };
-        return result;
-      } catch (err) {
-        if (err instanceof GmailAuthError) {
-          await signOutFromGoogle();
-        }
-        throw err;
-      }
-    }
-
-    case 'APPLY_REFACTOR_ACTION': {
+    case 'RENAME_GMAIL_LABEL': {
       const token = await getValidAccessToken();
       if (!token) {
         throw new Error('Please connect your Gmail account first.');
       }
       const gmail = new GmailApiClient(token.accessToken);
       try {
-        return await gmail.applyRefactorAction(message.action);
-      } catch (err) {
-        if (err instanceof GmailAuthError) {
-          await signOutFromGoogle();
+        const renamed = await gmail.renameLabelByName(message.oldName, message.newName);
+        const descriptions = await loadLabelDescriptions();
+        if (descriptions[message.oldName]) {
+          await saveLabelDescription(renamed.name, descriptions[message.oldName].description);
+          await deleteLabelDescription(message.oldName);
         }
-        throw err;
-      }
-    }
-
-    case 'APPLY_REFACTOR_BATCH': {
-      const token = await getValidAccessToken();
-      if (!token) {
-        throw new Error('Please connect your Gmail account first.');
-      }
-      const gmail = new GmailApiClient(token.accessToken);
-      try {
-        const [existingLabels, existingFilters] = await Promise.all([
-          gmail.listLabels(),
-          gmail.listFilters(),
-        ]);
-        const results: ApplyRefactorResult[] = [];
-        for (const action of message.actions) {
-          const res = await gmail.applyRefactorAction(action, existingLabels, existingFilters);
-          results.push(res);
-        }
-        return results;
+        return renamed;
       } catch (err) {
         if (err instanceof GmailAuthError) {
           await signOutFromGoogle();

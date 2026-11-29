@@ -118,25 +118,18 @@ describe('GmailApiClient', () => {
     await expect(client.getProfile()).rejects.toBeInstanceOf(GmailAuthError);
   });
 
-  it('renames a user label via applyRefactorAction', async () => {
+  it('renames a user label by name via renameLabelByName', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({ id: 'L_subito', name: 'Shopping/Subito', type: 'user' }));
 
     const client = new GmailApiClient('tok', fetchMock);
-    const res = await client.applyRefactorAction(
-      {
-        id: 'ref-1',
-        type: 'rename_label',
-        title: 'Nest Subito under Shopping',
-        reasoning: 'Groups shopping labels together.',
-        sourceLabelName: 'Subito',
-        targetLabelName: 'Shopping/Subito',
-      },
-      [{ id: 'L_subito', name: 'Subito', type: 'user' }]
-    );
+    const renamed = await client.renameLabelByName('Subito', 'Shopping/Subito', [
+      { id: 'L_subito', name: 'Subito', type: 'user' },
+    ]);
 
-    expect(res.detail).toContain('Renamed "Subito" → "Shopping/Subito"');
+    expect(renamed.id).toBe('L_subito');
+    expect(renamed.name).toBe('Shopping/Subito');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

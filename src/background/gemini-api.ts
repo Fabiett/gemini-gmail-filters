@@ -2,14 +2,12 @@ import { isValidRule, sanitizeLabelName } from '../shared/rule-utils';
 import {
   CoherenceCheckResult,
   EmailSummary,
-  FilterSnapshot,
   GmailFilter,
   GmailLabel,
   LabelDescriptionsMap,
   LabelSenderNotesMap,
   ProposedLabelDescription,
   ProposedLabelRule,
-  ProposedRefactorAction,
   SenderNote,
   SenderProfile,
 } from '../shared/types';
@@ -417,401 +415,6 @@ export async function generateLabelingRules(
   );
 }
 
-export interface GeminiRefactorInput {
-  apiKey: string;
-  model: string;
-  existingLabels: GmailLabel[];
-  existingFilters: GmailFilter[];
-  customInstructions?: string;
-}
-
-export interface GeminiRefactorOutput {
-  summary: string;
-  actions: ProposedRefactorAction[];
-}
-
-const REFACTOR_RESPONSE_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    summary: {
-      type: 'STRING',
-      description: 'Concise 1-2 sentence assessment of the user\'s current label & filter setup and how these refactors improve it.',
-    },
-    actions: {
-      type: 'ARRAY',
-      description: 'Concrete refactoring actions to clean up, rename, nest, merge labels, or consolidate/improve existing filters.',
-      items: {
-        type: 'OBJECT',
-        properties: {
-          type: {
-            type: 'STRING',
-            enum: ['rename_label', 'merge_labels', 'update_filter', 'delete_filter'],
-          },
-          title: { type: 'STRING' },
-          reasoning: { type: 'STRING' },
-          sourceLabelName: {
-            type: 'STRING',
-            description: 'Exact existing user label name (required for rename_label and merge_labels).',
-          },
-          targetLabelName: {
-            type: 'STRING',
-            description: 'New label name or target existing label name (required for rename_label and merge_labels).',
-          },
-          filterId: {
-            type: 'STRING',
-            description: 'Exact existing filter id from Existing Filter Rules (required for update_filter and delete_filter).',
-          },
-          newCriteria: {
-            type: 'OBJECT',
-            properties: {
-              from: { type: 'STRING' },
-              to: { type: 'STRING' },
-              subject: { type: 'STRING' },
-              query: { type: 'STRING' },
-              negatedQuery: { type: 'STRING' },
-              hasAttachment: { type: 'BOOLEAN' },
-            },
-          },
-          newActions: {
-            type: 'OBJECT',
-            properties: {
-              labelName: { type: 'STRING' },
-              archive: { type: 'BOOLEAN' },
-              markRead: { type: 'BOOLEAN' },
-              star: { type: 'BOOLEAN' },
-              neverSpam: { type: 'BOOLEAN' },
-            },
-          },
-        },
-        required: ['type', 'title', 'reasoning'],
-      },
-    },
-  },
-  required: ['summary', 'actions'],
-};
-
-export function buildRefactorPrompt(
-  input: Omit<GeminiRefactorInput, 'apiKey' | 'model'>
-): string {
-  const labelIdToName = new Map<string, string>();
-  for (const l of input.existingLabels) {
-    labelIdToName.set(l.id, l.name);
-  }
-
-  const userLabels = input.existingLabels
-    .filter((l) => l.type === 'user')
-    .map((l) => l.name)
-    .sort((a, b) => a.localeCompare(b));
-
-  const filterDigest = input.existingFilters.map((f) => {
-    const addIds = f.action.addLabelIds ?? [];
-    const removeIds = f.action.removeLabelIds ?? [];
-    return {
-      id: f.id,
-      criteria: f.criteria,
-      addLabels: addIds.filter((id) => id !== 'STARRED').map((id) => labelIdToName.get(id) ?? id),
-      archive: removeIds.includes('INBOX'),
-      markRead: removeIds.includes('UNREAD'),
-      star: addIds.includes('STARRED'),
-      neverSpam: removeIds.includes('SPAM'),
-    };
-  });
-
-  const sections = [
-    'You are an expert Gmail taxonomy and filter architect.',
-    'Review the user\'s existing Gmail labels and filter rules and propose clean, practical refactoring actions.',
-    '',
-    'Supported action types:',
-    '- rename_label: Rename or nest an existing label into a cleaner hierarchy (e.g. "Subito" -> "Shopping/Subito"). Provide exact sourceLabelName and targetLabelName.',
-    '- merge_labels: Consolidate a redundant/overlapping label into a single target label. Provide exact sourceLabelName and targetLabelName.',
-    '- update_filter: Broaden, tighten, or clean up an existing filter\'s criteria/actions. Provide exact filterId, newCriteria, and newActions.',
-    '- delete_filter: Remove duplicate or obsolete filters. Provide exact filterId.',
-    '',
-    'Guidelines:',
-    '- Only propose high-value improvements; if the setup is already clean, return fewer actions or an empty list.',
-    '- Always use exact existing label names for sourceLabelName and exact filter IDs for filterId.',
-    '- Default archive=true (Skip Inbox) on any updated filter so emails go straight to their label unless the user explicitly requests otherwise.',
-    '- Do NOT use Google\'s automatic Gmail categories (`category:*` or `CATEGORY_*`). If existing filters rely on Google automatic categories, propose replacing them with clean sender/content-based user labels.',
-    '- Keep proposals safe and reversible where possible (prefer rename/merge over deleting useful filters).',
-  ];
-
-  if (input.customInstructions?.trim()) {
-    sections.push('', `User Refactoring Goals:\n${input.customInstructions.trim()}`);
-  }
-
-  sections.push(
-    '',
-    `Existing User Labels (${userLabels.length}):`,
-    userLabels.length > 0 ? userLabels.join(', ') : '(none)',
-    '',
-    `Existing Filter Rules (${filterDigest.length}):`,
-    filterDigest.length > 0 ? JSON.stringify(filterDigest) : '(none)'
-  );
-
-  return sections.join('\n');
-}
-
-function buildFilterSnapshotMap(
-  existingFilters: GmailFilter[],
-  existingLabels: GmailLabel[]
-): Map<string, FilterSnapshot> {
-  const labelIdToName = new Map<string, string>();
-  for (const l of existingLabels) {
-    labelIdToName.set(l.id, l.name);
-  }
-  const map = new Map<string, FilterSnapshot>();
-  for (const f of existingFilters) {
-    const addIds = f.action.addLabelIds ?? [];
-    const removeIds = f.action.removeLabelIds ?? [];
-    map.set(f.id, {
-      criteria: {
-        from: f.criteria.from,
-        to: f.criteria.to,
-        subject: f.criteria.subject,
-        query: f.criteria.query,
-        negatedQuery: f.criteria.negatedQuery,
-        hasAttachment: f.criteria.hasAttachment,
-      },
-      labelNames: addIds
-        .filter((id) => id !== 'STARRED')
-        .map((id) => labelIdToName.get(id) ?? id),
-      archive: removeIds.includes('INBOX'),
-      markRead: removeIds.includes('UNREAD'),
-      star: addIds.includes('STARRED'),
-      neverSpam: removeIds.includes('SPAM'),
-    });
-  }
-  return map;
-}
-
-function normalizeRefactorActions(
-  rawActions: Array<Partial<ProposedRefactorAction>> | undefined,
-  existingFilters: GmailFilter[],
-  existingLabels: GmailLabel[]
-): ProposedRefactorAction[] {
-  const filterMap = buildFilterSnapshotMap(existingFilters, existingLabels);
-  return (rawActions ?? [])
-    .map((a, idx): ProposedRefactorAction => {
-      const filterId = a.filterId?.trim() || undefined;
-      return {
-        id: `refactor-${Date.now()}-${idx + 1}`,
-        type:
-          a.type === 'rename_label' ||
-          a.type === 'merge_labels' ||
-          a.type === 'update_filter' ||
-          a.type === 'delete_filter'
-            ? a.type
-            : 'rename_label',
-        title: (a.title || `Refactor ${idx + 1}`).trim(),
-        reasoning: (a.reasoning || '').trim(),
-        sourceLabelName: a.sourceLabelName ? sanitizeLabelName(a.sourceLabelName) : undefined,
-        targetLabelName: a.targetLabelName ? sanitizeLabelName(a.targetLabelName) : undefined,
-        filterId,
-        currentFilter: filterId ? filterMap.get(filterId) : undefined,
-        newCriteria: a.newCriteria
-          ? {
-              from: a.newCriteria.from?.trim() || undefined,
-              to: a.newCriteria.to?.trim() || undefined,
-              subject: a.newCriteria.subject?.trim() || undefined,
-              query: a.newCriteria.query?.trim() || undefined,
-              negatedQuery: a.newCriteria.negatedQuery?.trim() || undefined,
-              hasAttachment: Boolean(a.newCriteria.hasAttachment),
-            }
-          : undefined,
-        newActions: a.newActions?.labelName
-          ? {
-              labelName: sanitizeLabelName(a.newActions.labelName),
-              archive: a.newActions.archive !== false,
-              markRead: Boolean(a.newActions.markRead),
-              star: Boolean(a.newActions.star),
-              neverSpam: Boolean(a.newActions.neverSpam),
-            }
-          : undefined,
-        selected: true,
-      };
-    })
-    .filter((a) => {
-      if (a.type === 'rename_label' || a.type === 'merge_labels') {
-        return Boolean(a.sourceLabelName && a.targetLabelName);
-      }
-      if (a.type === 'delete_filter') return Boolean(a.filterId);
-      if (a.type === 'update_filter') {
-        return Boolean(a.filterId && a.newCriteria && a.newActions?.labelName);
-      }
-      return false;
-    });
-}
-
-export async function generateRefactorSuggestions(
-  input: GeminiRefactorInput,
-  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
-): Promise<GeminiRefactorOutput> {
-  if (!input.apiKey.trim()) {
-    throw new Error('Please configure your Gemini API key in Settings first.');
-  }
-
-  const userLabels = input.existingLabels.filter((l) => l.type === 'user');
-  if (userLabels.length === 0 && input.existingFilters.length === 0) {
-    return {
-      summary: 'You do not have any custom labels or filters to refactor yet.',
-      actions: [],
-    };
-  }
-
-  const model = input.model.trim() || 'gemini-3.8-flash';
-  const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey.trim())}`;
-  const prompt = buildRefactorPrompt(input);
-
-  const response = await fetchFn(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-        responseSchema: REFACTOR_RESPONSE_SCHEMA,
-      },
-    }),
-  });
-
-  if (!response.ok) {
-    let detail = `${response.status} ${response.statusText}`;
-    try {
-      const errBody = (await response.json()) as { error?: { message?: string } };
-      if (errBody?.error?.message) detail = errBody.error.message;
-    } catch {
-      // Ignore parse errors
-    }
-    throw new Error(`Gemini API error: ${detail}`);
-  }
-
-  const data = (await response.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response.');
-  }
-
-  let parsed: { summary?: string; actions?: Array<Partial<ProposedRefactorAction>> };
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    throw new Error('Gemini returned invalid JSON for refactor suggestions.');
-  }
-
-  const actions = normalizeRefactorActions(
-    parsed.actions,
-    input.existingFilters,
-    input.existingLabels
-  );
-
-  return {
-    summary: (parsed.summary || `Suggested ${actions.length} refactor action(s).`).trim(),
-    actions,
-  };
-}
-
-export async function refineRefactorSuggestions(
-  input: {
-    apiKey: string;
-    model: string;
-    currentActions: ProposedRefactorAction[];
-    refinementPrompt: string;
-    existingLabels: GmailLabel[];
-    existingFilters: GmailFilter[];
-  },
-  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
-): Promise<GeminiRefactorOutput> {
-  if (!input.apiKey.trim()) {
-    throw new Error('Please configure your Gemini API key in Settings first.');
-  }
-  if (!input.refinementPrompt.trim()) {
-    throw new Error('Please enter instructions for how you want to modify the refactor proposals.');
-  }
-
-  const basePrompt = buildRefactorPrompt({
-    existingLabels: input.existingLabels,
-    existingFilters: input.existingFilters,
-  });
-
-  const prompt = [
-    basePrompt,
-    '',
-    `Current Proposed Refactors (${input.currentActions.length}):`,
-    JSON.stringify(
-      input.currentActions.map((a) => ({
-        type: a.type,
-        title: a.title,
-        reasoning: a.reasoning,
-        sourceLabelName: a.sourceLabelName,
-        targetLabelName: a.targetLabelName,
-        filterId: a.filterId,
-        newCriteria: a.newCriteria,
-        newActions: a.newActions,
-      }))
-    ),
-    '',
-    `User Refinement Request:\n${input.refinementPrompt.trim()}`,
-    '',
-    'Update, rename, add, or remove proposals to match the User Refinement Request and return the complete updated list.',
-  ].join('\n');
-
-  const model = input.model.trim() || 'gemini-3.8-flash';
-  const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey.trim())}`;
-
-  const response = await fetchFn(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-        responseSchema: REFACTOR_RESPONSE_SCHEMA,
-      },
-    }),
-  });
-
-  if (!response.ok) {
-    let detail = `${response.status} ${response.statusText}`;
-    try {
-      const errBody = (await response.json()) as { error?: { message?: string } };
-      if (errBody?.error?.message) detail = errBody.error.message;
-    } catch {
-      // Ignore parse errors
-    }
-    throw new Error(`Gemini API error: ${detail}`);
-  }
-
-  const data = (await response.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response.');
-  }
-
-  let parsed: { summary?: string; actions?: Array<Partial<ProposedRefactorAction>> };
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    throw new Error('Gemini returned invalid JSON for refined refactor suggestions.');
-  }
-
-  const actions = normalizeRefactorActions(
-    parsed.actions,
-    input.existingFilters,
-    input.existingLabels
-  );
-
-  return {
-    summary: (parsed.summary || `Updated ${actions.length} refactor proposal(s).`).trim(),
-    actions,
-  };
-}
-
 export interface GeminiLabelDescriptionInput {
   apiKey: string;
   model: string;
@@ -830,6 +433,16 @@ const LABEL_DESCRIPTION_SCHEMA = {
       description:
         'A clear, actionable 2-3 sentence specification of what emails belong in this Gmail label, what should be excluded, and the default handling (e.g. skip inbox, mark read, star).',
     },
+    suggestedNewName: {
+      type: 'STRING',
+      description:
+        'Optional. ONLY set this if the current label name is noticeably mismatched with what the user wants the label to do. Leave empty if the current name fits well.',
+    },
+    renameReason: {
+      type: 'STRING',
+      description:
+        'Optional short reason why suggestedNewName better reflects the label\'s actual function.',
+    },
   },
   required: ['description'],
 };
@@ -837,7 +450,12 @@ const LABEL_DESCRIPTION_SCHEMA = {
 export async function generateLabelDescription(
   input: GeminiLabelDescriptionInput,
   fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
-): Promise<{ labelName: string; description: string }> {
+): Promise<{
+  labelName: string;
+  description: string;
+  suggestedNewName?: string;
+  renameReason?: string;
+}> {
   if (!input.apiKey.trim()) {
     throw new Error('Please configure your Gemini API key in Settings first.');
   }
@@ -878,6 +496,7 @@ export async function generateLabelDescription(
     '',
     'Guidelines:',
     '- Specify clearly what kinds of emails/senders belong in this label, any important exclusions to avoid overlap with sibling labels, and default handling (e.g., Skip Inbox / Mark read / Star).',
+    '- A label\'s NAME is directly correlated to its function. If the current label name is noticeably mismatched with what the user wants it to do, set `suggestedNewName` and a brief `renameReason`. Otherwise leave `suggestedNewName` empty.',
     '- Write in the same language as the user prompt.',
     '- Keep it crisp and directly usable as a rule specification for future automated email categorization.',
     '',
@@ -923,7 +542,7 @@ export async function generateLabelDescription(
     throw new Error('Gemini returned an empty description.');
   }
 
-  let parsed: { description?: string };
+  let parsed: { description?: string; suggestedNewName?: string; renameReason?: string };
   try {
     parsed = JSON.parse(rawText);
   } catch {
@@ -935,7 +554,18 @@ export async function generateLabelDescription(
     throw new Error('Gemini returned an empty description.');
   }
 
-  return { labelName: cleanLabel, description };
+  const suggestedRaw = parsed.suggestedNewName ? sanitizeLabelName(parsed.suggestedNewName) : '';
+  const suggestedNewName =
+    suggestedRaw && suggestedRaw.toLowerCase() !== cleanLabel.toLowerCase()
+      ? suggestedRaw
+      : undefined;
+
+  return {
+    labelName: cleanLabel,
+    description,
+    suggestedNewName,
+    renameReason: suggestedNewName ? (parsed.renameReason || '').trim() || undefined : undefined,
+  };
 }
 
 const ALL_LABEL_DESCRIPTIONS_SCHEMA = {
@@ -951,7 +581,17 @@ const ALL_LABEL_DESCRIPTIONS_SCHEMA = {
           description: {
             type: 'STRING',
             description:
-              '2-3 sentences explaining what emails belong in this label, default handling (e.g. Skip Inbox), and explicit exceptions for overlapping sibling labels (e.g. "Excludes TLDR tech newsletters, which are handled by Newsletters/TLDR").',
+              '2-3 sentences explaining what emails belong in this label, default handling (e.g. Skip Inbox), and explicit exceptions for overlapping sibling labels.',
+          },
+          suggestedNewName: {
+            type: 'STRING',
+            description:
+              'Optional. ONLY set this if the current label name is noticeably mismatched with what the label actually does (a label name must correlate directly with its function). Leave empty if the current name already fits well.',
+          },
+          renameReason: {
+            type: 'STRING',
+            description:
+              'Optional short reason why suggestedNewName better reflects the label\'s actual function.',
           },
         },
         required: ['labelName', 'description'],
@@ -969,6 +609,7 @@ export async function generateAllLabelDescriptions(
     existingFilters: GmailFilter[];
     existingLabelNotes?: LabelSenderNotesMap;
     existingLabelDescriptions?: LabelDescriptionsMap;
+    logicChangePrompt?: string;
   },
   fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
 ): Promise<ProposedLabelDescription[]> {
@@ -1020,15 +661,28 @@ export async function generateAllLabelDescriptions(
         )
       : null;
 
-  const prompt = [
+  const isLogicChange = Boolean(input.logicChangePrompt?.trim());
+
+  const promptSections = [
     'You are an expert Gmail taxonomy architect.',
-    'Generate a clear, concise description (2-3 sentences) for EVERY existing user label listed below.',
+    isLogicChange
+      ? 'The user wants to change the logic of their Gmail labels. Update the descriptions (and cross-label exceptions) for all affected labels according to the user\'s request.'
+      : 'Generate a clear, concise description (2-3 sentences) for EVERY existing user label listed below.',
     '',
-    'Requirements for EVERY label description:',
-    '1. Clearly state what kinds of emails and senders belong in this label and the expected handling (e.g. Skip Inbox by default).',
-    '2. EXPLICITLY state exceptions and boundaries against overlapping sibling labels (for example: if both "Dev" and "Newsletters/TLDR" exist, state in "Dev" that tech newsletters like TLDR do NOT go in "Dev" because they are already handled by "Newsletters/TLDR"; if "Finance/PayPal" and "Finance/Banking" exist, clarify their exact boundary).',
-    '3. Cover EVERY label in Existing User Labels using its exact label name.',
-    '4. Respect any existing saved descriptions or sender notes while sharpening boundary exceptions.',
+    'Requirements:',
+    '1. Clearly state what kinds of emails and senders belong in each label and the default handling (Skip Inbox by default, without using Google automatic category labels).',
+    '2. EXPLICITLY state exceptions and boundaries against overlapping sibling labels (e.g. if both "Dev" and "Newsletters/TLDR" exist, state in "Dev" that TLDR tech newsletters do NOT go in "Dev" because they are already handled by "Newsletters/TLDR").',
+    '3. A label\'s NAME is directly correlated to its function. If a label\'s current name is now noticeably too different from what it actually does, set `suggestedNewName` (clean Gmail label name or `Parent/Child`) and a brief `renameReason`. Otherwise leave `suggestedNewName` empty.',
+    isLogicChange
+      ? '4. Return updated proposals for every label affected by the user\'s logic change (and any sibling labels whose exceptions changed).'
+      : '4. Cover EVERY label in Existing User Labels using its exact label name.',
+  ];
+
+  if (isLogicChange) {
+    promptSections.push('', `User Request to Change Label Logic:\n${input.logicChangePrompt!.trim()}`);
+  }
+
+  promptSections.push(
     '',
     `Existing User Labels (${userLabels.length}):`,
     userLabels.join(', '),
@@ -1040,8 +694,8 @@ export async function generateAllLabelDescriptions(
     notesDigest ? JSON.stringify(notesDigest) : '(none)',
     '',
     `Previously Saved Descriptions:`,
-    existingDescDigest ? JSON.stringify(existingDescDigest) : '(none)',
-  ].join('\n');
+    existingDescDigest ? JSON.stringify(existingDescDigest) : '(none)'
+  );
 
   const model = input.model.trim() || 'gemini-3.8-flash';
   const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey.trim())}`;
@@ -1050,7 +704,7 @@ export async function generateAllLabelDescriptions(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      contents: [{ role: 'user', parts: [{ text: promptSections.join('\n') }] }],
       generationConfig: {
         temperature: 0.2,
         responseMimeType: 'application/json',
@@ -1078,7 +732,14 @@ export async function generateAllLabelDescriptions(
     throw new Error('Gemini returned an empty response.');
   }
 
-  let parsed: { descriptions?: Array<{ labelName?: string; description?: string }> };
+  let parsed: {
+    descriptions?: Array<{
+      labelName?: string;
+      description?: string;
+      suggestedNewName?: string;
+      renameReason?: string;
+    }>;
+  };
   try {
     parsed = JSON.parse(rawText);
   } catch {
@@ -1086,13 +747,48 @@ export async function generateAllLabelDescriptions(
   }
 
   return (parsed.descriptions ?? [])
-    .map((item): ProposedLabelDescription => ({
-      labelName: sanitizeLabelName(item.labelName || ''),
-      description: (item.description || '').trim(),
-      selected: true,
-      saved: false,
-    }))
+    .map((item): ProposedLabelDescription => {
+      const labelName = sanitizeLabelName(item.labelName || '');
+      const suggestedRaw = item.suggestedNewName ? sanitizeLabelName(item.suggestedNewName) : undefined;
+      const suggestedNewName =
+        suggestedRaw && suggestedRaw.toLowerCase() !== labelName.toLowerCase()
+          ? suggestedRaw
+          : undefined;
+      return {
+        labelName,
+        description: (item.description || '').trim(),
+        suggestedNewName,
+        renameReason: suggestedNewName ? (item.renameReason || '').trim() || undefined : undefined,
+        applyRename: Boolean(suggestedNewName),
+        selected: true,
+        saved: false,
+      };
+    })
     .filter((item) => Boolean(item.labelName && item.description));
+}
+
+export async function proposeLabelLogicChanges(
+  input: {
+    apiKey: string;
+    model: string;
+    userPrompt: string;
+    existingLabels: GmailLabel[];
+    existingFilters: GmailFilter[];
+    existingLabelNotes?: LabelSenderNotesMap;
+    existingLabelDescriptions?: LabelDescriptionsMap;
+  },
+  fetchFn: typeof fetch = (url, init) => globalThis.fetch(url, init)
+): Promise<ProposedLabelDescription[]> {
+  if (!input.userPrompt.trim()) {
+    throw new Error('Please describe how you want to change the logic of your labels.');
+  }
+  return generateAllLabelDescriptions(
+    {
+      ...input,
+      logicChangePrompt: input.userPrompt.trim(),
+    },
+    fetchFn
+  );
 }
 
 const COHERENCE_CHECK_SCHEMA = {

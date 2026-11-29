@@ -94,6 +94,9 @@ export type LabelDescriptionsMap = Record<
 export interface ProposedLabelDescription {
   labelName: string;
   description: string;
+  suggestedNewName?: string;
+  renameReason?: string;
+  applyRename?: boolean;
   selected?: boolean;
   saved?: boolean;
 }
@@ -157,48 +160,6 @@ export interface ApplyRuleResult {
   retroactiveModifiedCount: number;
 }
 
-export type RefactorActionType =
-  | 'rename_label'
-  | 'merge_labels'
-  | 'update_filter'
-  | 'delete_filter';
-
-export interface FilterSnapshot {
-  criteria: RuleCriteria;
-  labelNames: string[];
-  archive: boolean;
-  markRead: boolean;
-  star: boolean;
-  neverSpam: boolean;
-}
-
-export interface ProposedRefactorAction {
-  id: string;
-  type: RefactorActionType;
-  title: string;
-  reasoning: string;
-  sourceLabelName?: string;
-  targetLabelName?: string;
-  filterId?: string;
-  currentFilter?: FilterSnapshot;
-  newCriteria?: RuleCriteria;
-  newActions?: RuleActions;
-  selected?: boolean;
-  applied?: boolean;
-}
-
-export interface RefactorAnalysisResult {
-  existingLabelCount: number;
-  existingFilterCount: number;
-  summary: string;
-  actions: ProposedRefactorAction[];
-}
-
-export interface ApplyRefactorResult {
-  actionId: string;
-  detail: string;
-}
-
 export interface AuthStatus {
   signedIn: boolean;
   email?: string;
@@ -222,6 +183,8 @@ export type ExtensionMessage =
   | { type: 'DELETE_LABEL_DESCRIPTION'; labelName: string }
   | { type: 'GENERATE_LABEL_DESCRIPTION'; labelName: string; userPrompt: string }
   | { type: 'GENERATE_ALL_LABEL_DESCRIPTIONS' }
+  | { type: 'CHANGE_LABEL_LOGIC'; userPrompt: string }
+  | { type: 'RENAME_GMAIL_LABEL'; oldName: string; newName: string }
   | {
       type: 'CHECK_LABEL_COHERENCE';
       labelName: string;
@@ -243,23 +206,6 @@ export type ExtensionMessage =
       type: 'REFINE_RULES';
       currentRules: ProposedLabelRule[];
       refinementPrompt: string;
-    }
-  | {
-      type: 'ANALYZE_REFACTOR';
-      customInstructions?: string;
-    }
-  | {
-      type: 'REFINE_REFACTOR';
-      currentActions: ProposedRefactorAction[];
-      refinementPrompt: string;
-    }
-  | {
-      type: 'APPLY_REFACTOR_ACTION';
-      action: ProposedRefactorAction;
-    }
-  | {
-      type: 'APPLY_REFACTOR_BATCH';
-      actions: ProposedRefactorAction[];
     }
   | {
       type: 'APPLY_RULE';
